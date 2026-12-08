@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { BrowseTargetType } from "@/lib/browse-persist";
-import { sniffUrlWithTvBroPlaywright } from "@/lib/scraper/tvbro-agent.server";
+import { sniffUrlWithTvBroUnified } from "@/lib/scraper/tvbro-agent.server";
 
 export async function POST(request: NextRequest) {
   try {
@@ -10,6 +10,7 @@ export async function POST(request: NextRequest) {
       timeoutMs = 15000,
       ua = "tv",
       targetType = "auto",
+      mode = "auto",
       requirePlaybackValidation = false,
     } = body || {};
 
@@ -17,23 +18,30 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "URL gerekli" }, { status: 400 });
     }
 
-    const result = await sniffUrlWithTvBroPlaywright(url, {
+    const validMode =
+      mode === "http" || mode === "playwright" || mode === "auto" ? mode : "auto";
+
+    const result = await sniffUrlWithTvBroUnified(url, {
+      mode: validMode,
       timeoutMs: Number(timeoutMs) || 15000,
       ua: String(ua || "tv"),
       targetType: (targetType as BrowseTargetType) || "auto",
       followAiLinks: true,
       requirePlaybackValidation: Boolean(requirePlaybackValidation),
-      sourceLabel: "TV-Bro Web Motoru (Playwright)",
+      sourceLabel:
+        validMode === "http"
+          ? "TV-Bro HTTP İnsan Motoru"
+          : "TV-Bro Hibrit Motor (HTTP + F12 CDP)",
     });
 
     if (!result.success) {
-      return NextResponse.json({ error: result.error || "Playwright tarama hatası" }, { status: 400 });
+      return NextResponse.json({ error: result.error || "TV-Bro tarama hatası" }, { status: 400 });
     }
 
     return NextResponse.json(result);
   } catch (err: any) {
     return NextResponse.json(
-      { error: `Playwright Yakalama Hatası: ${err?.message || "bilinmeyen"}` },
+      { error: `TV-Bro Yakalama Hatası: ${err?.message || "bilinmeyen"}` },
       { status: 500 }
     );
   }

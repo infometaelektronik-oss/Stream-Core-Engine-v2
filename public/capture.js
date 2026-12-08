@@ -62,14 +62,20 @@
       lower.includes('mime=video') ||
       lower.includes('type=m3u8') ||
       lower.includes('playlist.m3u8') ||
-      /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(lower)
+      /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(lower) ||
+      /hotstream\.club\/(?:list|m3u)\//i.test(lower)
     );
   }
 
   function detectType(url, contentType) {
     const lower = (url || '').toLowerCase();
     const ct = (contentType || '').toLowerCase();
-    if (lower.includes('.m3u8') || ct.includes('mpegurl') || /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(lower)) return 'hls';
+    if (
+      lower.includes('.m3u8') ||
+      ct.includes('mpegurl') ||
+      /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(lower) ||
+      /hotstream\.club\/(?:list|m3u)\//i.test(lower)
+    ) return 'hls';
     if (lower.includes('.mpd') || ct.includes('dash+xml')) return 'dash';
     if (lower.includes('.mp4') || lower.includes('.webm') || ct.includes('video/mp4')) return 'mp4';
     return 'other';
@@ -242,7 +248,27 @@
     }
   }
 
-  // Intercept Fetch with Cache + Priority Queue
+  function inspectNetworkPayloadText(rawUrl, contentType, text) {
+    if (!text || typeof text !== 'string' || text.length > 250000) return;
+    const trimmed = text.trimStart();
+    if (trimmed.startsWith('#EXTM3U')) {
+      reportStream(rawUrl, 'f12-net-extm3u', 'application/vnd.apple.mpegurl');
+      return;
+    }
+    const ct = (contentType || '').toLowerCase();
+    if (ct.includes('json') || ct.includes('text/plain') || /admin-ajax\.php|embed|player|video/i.test(rawUrl)) {
+      const unescaped = text.replace(/\\\//g, '/').replace(/&amp;/g, '&');
+      const matches = unescaped.match(STREAM_TEXT_RE);
+      if (matches) {
+        matches.forEach((u) => {
+          const clean = u.replace(/[.,;)\]}'"]+$/, '');
+          reportStream(clean, 'f12-net-payload');
+        });
+      }
+    }
+  }
+
+  // Intercept Fetch with Cache + Priority Queue + F12 Network Body Inspection
   const origFetch = window.fetch;
   window.fetch = function(input, init) {
     const rawUrl = typeof input === 'string' ? input : (input && input.url) || '';
@@ -291,8 +317,19 @@
           if (/mpegurl|dash\+xml/i.test(ct)) {
             reportStream(rawUrl, 'fetch-manifest', ct);
           }
-          if (isCacheableGet && res.ok && /javascript|json|css|text\/plain/i.test(ct)) {
-            res.clone().text().then((txt) => setCachedResponse(finalUrl, res.status, ct, txt)).catch(() => {});
+          const isStaticAsset = /\.(css|js|png|jpe?g|gif|webp|svg|woff2?|ttf|ico)(\?|$)/i.test(rawUrl);
+          const shouldSniffText =
+            !isStaticAsset &&
+            res.ok &&
+            (/json|text\/plain|text\/html|mpegurl/i.test(ct) || /admin-ajax\.php/i.test(rawUrl));
+
+          if (shouldSniffText) {
+            res.clone().text().then((txt) => {
+              inspectNetworkPayloadText(rawUrl, ct, txt);
+              if (isCacheableGet && /javascript|json|css|text\/plain/i.test(ct)) {
+                setCachedResponse(finalUrl, res.status, ct, txt);
+              }
+            }).catch(() => {});
           }
         }
         return res;
@@ -300,7 +337,7 @@
     }, priority, dedupeKey);
   };
 
-  // Intercept XHR with Ad Short-Circuit, URL Sniffer & Response Content-Type Sniffer
+  // Intercept XHR with Ad Short-Circuit, URL Sniffer & Response Content-Type + Body Sniffer
   const origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url) {
     const args = Array.prototype.slice.call(arguments);
@@ -331,6 +368,13 @@
           const ct = this.getResponseHeader('content-type') || '';
           if (/mpegurl|dash\+xml/i.test(ct) && this.__tvBroOrigUrl) {
             reportStream(this.__tvBroOrigUrl, 'xhr-manifest', ct);
+          } else if (
+            this.__tvBroOrigUrl &&
+            (!this.responseType || this.responseType === 'text') &&
+            typeof this.responseText === 'string' &&
+            /json|text\/plain|text\/html|admin-ajax\.php/i.test(ct + ' ' + this.__tvBroOrigUrl)
+          ) {
+            inspectNetworkPayloadText(this.__tvBroOrigUrl, ct, this.responseText);
           }
         } catch {}
       });
@@ -474,7 +518,7 @@
     };
   } catch {}
 
-  const STREAM_TEXT_RE = /https?:\/\/[^\s'"<>()\\]+?\.(?:m3u8|mp4|mpd)(?:\?[^\s'"<>()\\]*)?/gi;
+  const STREAM_TEXT_RE = /https?:\/\/[^\s'"<>()\\]+?(?:\.(?:m3u8|mp4|mpd)|\/manifests\/[^\s'"<>()\\]+\/master\.txt|hotstream\.club\/(?:list|m3u)\/[^\s'"<>()\\]+)(?:\?[^\s'"<>()\\]*)?/gi;
 
   // Scan <video>, <source>, <iframe>, and inline player <script> tags in DOM
   function scanDOM() {

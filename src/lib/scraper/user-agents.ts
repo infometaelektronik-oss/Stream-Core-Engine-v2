@@ -195,6 +195,7 @@ export type FetchResult = {
   status: number;
   text: string | null;
   headers: Headers | null;
+  finalUrl?: string;
   ms: number;
   profile: string;
   viaProxy: string | null;
@@ -269,6 +270,7 @@ export async function rawFetch(
       status: r.status,
       text,
       headers: r.headers,
+      finalUrl: r.url || url,
       ms: Date.now() - started,
       profile: profile.id,
       viaProxy: opts.viaProxy ?? null,

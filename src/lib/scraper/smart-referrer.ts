@@ -190,6 +190,23 @@ export function getSmartStreamHeaders(
     return headers;
   }
 
+  // 11c. FastPlay / SetPlay & Turkish CDN edges (.cfd / hdfilmcehennemi / hdonlineizle)
+  if (url.includes("fastplay.") || /\.cfd\//i.test(url)) {
+    headers.Referer = explicitReferer && explicitReferer.includes("setplay") ? "https://setplay.skin/" : "https://fastplay.mom/";
+    headers.Origin = "https://fastplay.mom";
+    return headers;
+  }
+  if (url.includes("setplay.")) {
+    headers.Referer = "https://www.hdfilmcehennemi.land/";
+    headers.Origin = "https://www.hdfilmcehennemi.land";
+    return headers;
+  }
+  if (url.includes("hdonlineizle.") || url.includes("infilmizle.")) {
+    headers.Referer = "https://hdonlineizle.com/";
+    headers.Origin = "https://hdonlineizle.com";
+    return headers;
+  }
+
   // 12. Generic fallback: use the stream's own origin as referer
   try {
     const origin = new URL(streamUrl).origin;

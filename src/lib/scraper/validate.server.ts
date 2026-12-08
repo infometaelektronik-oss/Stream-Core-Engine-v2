@@ -26,6 +26,7 @@ export type ValidationResult = {
   isVideo: boolean;
   isLive: boolean;
   isMasterPlaylist: boolean;
+  hasSeparateAudio?: boolean;
   isAudioOnly: boolean;
   isShortClip: boolean;
   durationSec: number | null;
@@ -38,6 +39,15 @@ export type ValidationResult = {
   errorReason?: string | null;
   customHeaders: Record<string, string>;
 };
+
+/**
+ * Ported from VyseTV (common.dart):
+ * Returns true when an HLS master playlist defines a separate AUDIO rendition track.
+ * Callers must preserve the master playlist URL instead of extracting a bare video-only variant.
+ */
+export function hlsAudioIsSeparate(manifestText: string): boolean {
+  return /#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*URI=/i.test(manifestText || "");
+}
 
 export function tierFor(h: number): ValidationResult["qualityTier"] {
   if (h >= 1080) return "FHD";
@@ -214,10 +224,84 @@ export function extractFirstMediaSegment(
   return { segmentUrl: initMapUrl, durationSec: lastDuration, initMapUrl };
 }
 
+/**
+ * Ported from VyseTV (IptvAliveChecker):
+ * Inspects actual first bytes of a segment/video payload to confirm real media container
+ * signatures (MPEG-TS 0x47x188, MP4 ftyp/moof, MKV/WebM, Ogg, FLV, AAC ADTS) and reject fake 200 HTML/JSON/XML.
+ */
+export function inspectBinaryMediaBytes(buf: Uint8Array): { valid: boolean; reason?: string } {
+  if (!buf || buf.length === 0) return { valid: false, reason: "Boş medya segmenti (0 bayt)" };
+
+  // Reject HTML / JSON / XML / plain-text fake 200 error pages disguised as video segments
+  const headStr = Buffer.from(buf.subarray(0, Math.min(256, buf.length))).toString("utf8").trimStart().toLowerCase();
+  if (
+    headStr.startsWith("<!doctype") ||
+    headStr.startsWith("<html") ||
+    headStr.startsWith("<head") ||
+    headStr.startsWith("<?xml") ||
+    headStr.startsWith("<error") ||
+    headStr.startsWith("{\"error") ||
+    headStr.startsWith("{\"status") ||
+    headStr.startsWith("404 not found") ||
+    headStr.startsWith("access denied")
+  ) {
+    return { valid: false, reason: "Medya yerine HTML/JSON hata yanıtı döndü" };
+  }
+
+  // 1. MPEG-TS sync byte 0x47 repeating every 188 bytes (VyseTV check)
+  if (buf[0] === 0x47) {
+    if (buf.length >= 377 && buf[188] === 0x47 && buf[376] === 0x47) return { valid: true };
+    if (buf.length >= 189 && buf[188] === 0x47) return { valid: true };
+  }
+  // Sometimes PNG/GIF/padding precedes an MPEG-TS sync sequence in disguised HLS segments
+  for (let offset = 0; offset < Math.min(buf.length - 376, 512); offset++) {
+    if (buf[offset] === 0x47 && buf[offset + 188] === 0x47 && buf[offset + 376] === 0x47) {
+      return { valid: true };
+    }
+  }
+
+  // 2. MP4 / fMP4 ISO BMFF container boxes (ftyp, moof, styp, free, mdat)
+  if (buf.length >= 12) {
+    const box = Buffer.from(buf.subarray(4, 8)).toString("ascii");
+    if (box === "ftyp" || box === "moof" || box === "styp" || box === "free" || box === "mdat" || box === "moov") {
+      return { valid: true };
+    }
+  }
+
+  // 3. Matroska / WebM EBML header (1A 45 DF A3)
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return { valid: true };
+  }
+
+  // 4. OggS / FLV / ID3 / AAC ADTS / MPEG-PS / H.264 Annex-B
+  const magic4 = buf.length >= 4 ? Buffer.from(buf.subarray(0, 4)).toString("ascii") : "";
+  if (magic4 === "OggS" || magic4.startsWith("FLV") || magic4.startsWith("ID3") || magic4 === "RIFF") {
+    return { valid: true };
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && (buf[1] & 0xf6) === 0xf0) return { valid: true }; // AAC ADTS
+  if (buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && (buf[2] === 0x01 || (buf[2] === 0x00 && buf[3] === 0x01))) {
+    return { valid: true };
+  }
+
+  // Non-text binary blob (e.g., AES-128 encrypted HLS segment or disguised CDN chunk)
+  let printableCount = 0;
+  const sampleLen = Math.min(buf.length, 128);
+  for (let i = 0; i < sampleLen; i++) {
+    const b = buf[i];
+    if ((b >= 32 && b <= 126) || b === 9 || b === 10 || b === 13) printableCount++;
+  }
+  if (buf.length >= 512 && printableCount / sampleLen < 0.85) {
+    return { valid: true };
+  }
+
+  return { valid: false, reason: "Geçerli video ikili (magic-byte) imzası bulunamadı" };
+}
+
 export async function probeBinarySegment(
   targetUrl: string,
   headers: Record<string, string>,
-  timeoutMs = 3000
+  timeoutMs = 3000,
+  opts: { allowEncryptedBinary?: boolean } = {}
 ): Promise<{
   ok: boolean;
   status: number;
@@ -233,7 +317,7 @@ export async function probeBinarySegment(
       method: "GET",
       headers: {
         ...headers,
-        Range: "bytes=0-32767",
+        Range: "bytes=0-65535",
       },
       redirect: "follow",
       signal: ctrl.signal,
@@ -262,30 +346,55 @@ export async function probeBinarySegment(
     }
 
     const reader = res.body?.getReader();
+    const collectedChunks: Uint8Array[] = [];
     let received = 0;
     if (reader) {
       try {
-        while (received < 32768) {
+        while (received < 65536) {
           const { done, value } = await reader.read();
           if (done || !value) break;
+          collectedChunks.push(value);
           received += value.byteLength;
-          if (received >= 1024) break;
+          if (received >= 4096) break;
         }
       } finally {
         reader.cancel().catch(() => {});
       }
     } else {
       const buf = await res.arrayBuffer();
+      collectedChunks.push(new Uint8Array(buf));
       received = buf.byteLength;
     }
 
+    if (received === 0) {
+      return { ok: false, status: res.status, bytes: 0, totalBytes, transient: false, error: "Boş medya segmenti (0 bayt)" };
+    }
+
+    const merged = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of collectedChunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    const magicCheck = inspectBinaryMediaBytes(merged);
+    if (!magicCheck.valid && !opts.allowEncryptedBinary) {
+      return {
+        ok: false,
+        status: res.status,
+        bytes: received,
+        totalBytes,
+        transient: false,
+        error: magicCheck.reason,
+      };
+    }
+
     return {
-      ok: received > 0,
+      ok: true,
       status: res.status,
       bytes: received,
       totalBytes,
       transient: false,
-      error: received === 0 ? "Boş medya segmenti (0 bayt)" : undefined,
     };
   } catch (err: any) {
     const msg = String(err?.message || "");
@@ -349,6 +458,7 @@ function applyManifestMetadata(r: ValidationResult, manifestText: string, url: s
   r.variants = parseVariants(manifestText, url);
   r.subtitles = parseSubtitles(manifestText, url);
   r.isMasterPlaylist = r.variants.length > 0;
+  r.hasSeparateAudio = hlsAudioIsSeparate(manifestText);
 
   const hasEndlist = manifestText.includes("#EXT-X-ENDLIST");
   const isVodManifest = manifestText.includes("#EXT-X-PLAYLIST-TYPE:VOD");
@@ -416,11 +526,19 @@ function isTransientHttpStatus(status: number, blocked?: boolean, errorKind?: st
   );
 }
 
-export async function validateStream(url: string, referer?: string, country?: string): Promise<ValidationResult> {
+export async function validateStream(
+  url: string,
+  referer?: string,
+  country?: string,
+  extraHeaders?: Record<string, string>
+): Promise<ValidationResult> {
   const probeDeadline = Date.now() + 9500;
   const remBudget = (cap: number) => Math.max(1200, Math.min(cap, probeDeadline - Date.now()));
 
-  const smartHeaders = getSmartStreamHeaders(url, referer);
+  const smartHeaders = {
+    ...getSmartStreamHeaders(url, referer),
+    ...(extraHeaders || {}),
+  };
   const r: ValidationResult = {
     ok: false,
     status: 0,
@@ -447,24 +565,31 @@ export async function validateStream(url: string, referer?: string, country?: st
     customHeaders: {
       ...(smartHeaders.Referer ? { Referer: smartHeaders.Referer } : {}),
       ...(smartHeaders["User-Agent"] ? { "User-Agent": smartHeaders["User-Agent"] } : {}),
+      ...(extraHeaders || {}),
     },
   };
 
-  // Stage 1: URL reachable (HEAD then fallback GET Range)
+  const isLikelyManifest =
+    /\.m3u8(\?|$)/i.test(url) ||
+    /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(url) ||
+    /hotstream\.club\/(?:list|m3u)\//i.test(url) ||
+    Boolean(extraHeaders?.["X-Sp"] || extraHeaders?.["x-sp"]);
+
+  // Stage 1: URL reachable (single GET for HLS/signed manifests so one-time tokens like X-Sp aren't burned; HEAD then Range GET for direct files)
   let head = await smartFetch(url, {
-    method: "HEAD",
-    timeoutMs: remBudget(4000),
+    method: isLikelyManifest ? "GET" : "HEAD",
+    timeoutMs: remBudget(4500),
     referer: smartHeaders.Referer,
     extraHeaders: smartHeaders,
     kind: "media",
     country,
-    attempts: 2,
+    attempts: isLikelyManifest ? 1 : 2,
   });
 
   r.status = head.status;
   r.responseMs = head.ms;
 
-  if (head.status === 405 || head.status === 403 || head.status === 401 || head.status === 0 || head.status >= 500) {
+  if (!isLikelyManifest && (head.status === 405 || head.status === 403 || head.status === 401 || head.status === 0 || head.status >= 500)) {
     const getProbe = await smartFetch(url, {
       method: "GET",
       timeoutMs: remBudget(4500),
@@ -505,8 +630,9 @@ export async function validateStream(url: string, referer?: string, country?: st
     /\.m3u8(\?|$)/i.test(url) ||
     /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(url) ||
     /mpegurl|x-mpegurl/i.test(ct) ||
-    (ct.includes("text/plain") && /\/(?:list|m3u|hls|playlist|manifest)\//i.test(url)) ||
-    /hotstream\.club\/(?:list|m3u)\//i.test(url);
+    ((ct.includes("text/plain") || ct.includes("text/html")) && /\/(?:list|m3u|hls|playlist|manifest)\//i.test(url)) ||
+    /hotstream\.club\/(?:list|m3u)\//i.test(url) ||
+    Boolean(head.text && head.text.includes("#EXTM3U"));
 
   if (isManifestUrl) {
     // Stage 2: Fetch HLS manifest
@@ -515,6 +641,7 @@ export async function validateStream(url: string, referer?: string, country?: st
       const body = await smartFetch(url, {
         timeoutMs: remBudget(4000),
         referer: r.customHeaders.Referer ?? referer,
+        extraHeaders: smartHeaders,
         kind: "media",
         country,
         attempts: 1,
@@ -543,6 +670,7 @@ export async function validateStream(url: string, referer?: string, country?: st
           const subRes = await smartFetch(playableVariant.url, {
             timeoutMs: remBudget(3000),
             referer: r.customHeaders.Referer ?? url,
+            extraHeaders: smartHeaders,
             kind: "media",
             country,
             attempts: 1,
@@ -561,9 +689,12 @@ export async function validateStream(url: string, referer?: string, country?: st
         }
       }
 
+      const isEncryptedPlaylist = /#EXT-X-KEY:METHOD=AES-128/i.test(mediaPlaylistText);
       const { segmentUrl, durationSec } = extractFirstMediaSegment(mediaPlaylistText, mediaPlaylistBase);
       if (segmentUrl && Date.now() < probeDeadline) {
-        const segProbe = await probeBinarySegment(segmentUrl, smartHeaders, remBudget(3000));
+        const segProbe = await probeBinarySegment(segmentUrl, smartHeaders, remBudget(3000), {
+          allowEncryptedBinary: isEncryptedPlaylist,
+        });
         r.segmentBytes = segProbe.bytes;
         r.segmentVerified = segProbe.ok;
 

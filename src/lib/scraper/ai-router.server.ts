@@ -810,12 +810,22 @@ export async function aiPlanTvBroNavigation(
   const heuristicPick = () => {
     const scored = validAnchors
       .map((a) => {
-        const s = `${a.href} ${a.text}`.toLowerCase();
+        const hrefLower = a.href.toLowerCase();
+        const s = `${hrefLower} ${a.text}`.toLowerCase();
         let score = 0;
-        if (/izle|bolum|part|player|embed|canli|live|m3u/.test(s)) score += 4;
-        if (/film|dizi|sinema|movie|series|sezon/.test(s)) score += 3;
+        const isWatchDetail =
+          /\/(?:film|filmlerss|izle|watch|player)\/[^/?#]{3,}/i.test(hrefLower) ||
+          /-\d{4}-izle|-\d+-bolum|sezon-\d+/i.test(hrefLower);
+        const isCategoryListing =
+          /\/(?:turkce-dublaj-filmler-izle|altyazili-filmler-izle|yerli-film-izle|yabanci-film-izle|film-izle|dizi-izle|filmler|diziler|kategori|tur|yil)(?:-\d{1,2})?\/?$/i.test(
+            hrefLower
+          );
+        if (isWatchDetail) score += 8;
+        if (/izle|bolum|part|player|embed|canli|live|m3u/.test(s)) score += 3;
+        if (/film|dizi|sinema|movie|series|sezon/.test(s)) score += 2;
         if (/iptv|playlist|xtream/.test(s)) score += 2;
-        if (/fragman|haberler|iletisim|login|kayit|privacy|cookie/.test(s)) score -= 5;
+        if (isCategoryListing) score -= 4;
+        if (/fragman|haberler|iletisim|login|kayit|privacy|cookie|hesabim|feed/.test(s)) score -= 6;
         return { href: a.href, score };
       })
       .filter((x) => x.score > 0)

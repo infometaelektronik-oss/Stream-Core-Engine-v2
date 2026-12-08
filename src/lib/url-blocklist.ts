@@ -39,6 +39,8 @@ const NON_PLAYABLE_EMBED_FRAGMENTS = [
   "youtube.com/embed/",
   "setplay.sbs/player",
   "setplay.sbs/embed",
+  "setplay.skin/player",
+  "setplay.skin/embed",
   "setfilmizle.nl/player",
   "ok.ru/videoembed",
   "vk.com/video_ext.php",

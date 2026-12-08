@@ -41,7 +41,7 @@ import {
   deleteCookiesForDomain,
   getCookieHeaderForUrl,
 } from "./scraper/cookie-vault.server";
-import { smartFetch } from "./scraper/fetch.server";
+import { smartFetch, fetchViaDoH } from "./scraper/fetch.server";
 import {
   resolveStreamWithGemini,
   batchResolveStreamsWithGemini,
@@ -353,7 +353,22 @@ export function getMediaContentType(url: string, upstreamType?: string | null): 
   if (u.includes(".aac")) return "audio/aac";
   if (u.includes(".mp3")) return "audio/mpeg";
   if (u.includes(".key")) return "application/octet-stream";
-  if (u.includes(".m3u8")) return "application/vnd.apple.mpegurl; charset=utf-8";
+  if (
+    u.includes(".m3u8") ||
+    /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(u) ||
+    /hotstream\.club\/(?:list|m3u)\//i.test(u)
+  ) {
+    return "application/vnd.apple.mpegurl; charset=utf-8";
+  }
+  const up = (upstreamType || "").toLowerCase();
+  // VyseTV disguised HLS segment protection (.jpg/.png/.html serving MPEG-TS chunks)
+  if (
+    up.startsWith("image/") &&
+    (/\.(?:png|jpe?g|gif|webp|html)(\?|$)/i.test(u) &&
+      (/\/(?:hls|chunk|seg|part|ts|video)\//i.test(u) || /\.cfd\//i.test(u)))
+  ) {
+    return "video/mp2t";
+  }
   if (upstreamType && upstreamType !== "application/octet-stream" && upstreamType !== "text/plain") {
     return upstreamType;
   }
@@ -437,26 +452,76 @@ export async function handleUniversalCorsProxy(req: Request, res: Response) {
       fetchHeaders["Range"] = req.headers.range as string;
     }
 
-    const upstream = await fetch(target, {
-      method: req.method === "HEAD" ? "HEAD" : "GET",
-      headers: fetchHeaders,
-      redirect: "follow",
-    });
+    let finalTarget = target;
+    let contentType = "";
+    let upstreamStatus = 200;
+    let upstreamHeaders: Headers | null = null;
+    let upstreamText: string | null = null;
+    let upstreamBody: ReadableStream<Uint8Array> | null = null;
+    let upstreamArrayBuffer: ArrayBuffer | null = null;
 
-    const finalTarget = upstream.url || target;
-    const contentType = upstream.headers.get("content-type") || "";
+    try {
+      const upstream = await fetch(target, {
+        method: req.method === "HEAD" ? "HEAD" : "GET",
+        headers: fetchHeaders,
+        redirect: "follow",
+      });
+      upstreamStatus = upstream.status;
+      finalTarget = upstream.url || target;
+      contentType = upstream.headers.get("content-type") || "";
+      upstreamHeaders = upstream.headers;
+      const mayBeText =
+        contentType.includes("mpegurl") ||
+        contentType.includes("m3u8") ||
+        contentType.includes("text/plain") ||
+        contentType.includes("text/html") ||
+        finalTarget.includes(".m3u8") ||
+        /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(finalTarget) ||
+        /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget) ||
+        target.includes(".vtt") ||
+        finalTarget.includes(".vtt") ||
+        contentType.includes("vtt");
+      if (mayBeText) {
+        upstreamText = await upstream.text();
+      } else if (upstream.body) {
+        upstreamBody = upstream.body as ReadableStream<Uint8Array>;
+      } else {
+        upstreamArrayBuffer = await upstream.arrayBuffer();
+      }
+    } catch (fetchErr: any) {
+      const doh = await fetchViaDoH(target, {
+        method: req.method === "HEAD" ? "HEAD" : "GET",
+        timeoutMs: 10000,
+        referer: fetchHeaders.Referer,
+        kind: "media",
+        extraHeaders: fetchHeaders,
+      });
+      if (!doh.status || doh.errorKind === "network") {
+        throw fetchErr;
+      }
+      upstreamStatus = doh.status;
+      finalTarget = doh.finalUrl || target;
+      contentType = doh.headers?.get("content-type") || "";
+      upstreamHeaders = doh.headers;
+      upstreamText = doh.text ?? "";
+    }
+
+    const trimmedText = (upstreamText || "").trimStart();
     const isM3u =
+      trimmedText.startsWith("#EXTM3U") ||
+      trimmedText.includes("#EXTINF") ||
       contentType.includes("mpegurl") ||
       contentType.includes("m3u8") ||
       target.includes(".m3u8") ||
       finalTarget.includes(".m3u8") ||
-      (contentType.includes("text/plain") && /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
+      /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(finalTarget) ||
+      ((contentType.includes("text/plain") || contentType.includes("text/html")) &&
+        /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
       /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget);
 
-    if (isM3u) {
-      const text = await upstream.text();
-      if (text.includes("#EXTM3U") || text.includes("#EXTINF")) {
-        const rewritten = rewriteM3uManifest(text, finalTarget, proxyBase, explicitReferer);
+    if (isM3u && upstreamText !== null) {
+      if (upstreamText.includes("#EXTM3U") || upstreamText.includes("#EXTINF")) {
+        const rewritten = rewriteM3uManifest(upstreamText, finalTarget, proxyBase, explicitReferer);
         res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
         res.setHeader("Cache-Control", "no-store");
         res.send(rewritten);
@@ -467,26 +532,34 @@ export async function handleUniversalCorsProxy(req: Request, res: Response) {
     // WebVTT Subtitles Handling & PTS Synchronization
     const isVtt = target.includes(".vtt") || finalTarget.includes(".vtt") || contentType.includes("vtt");
     if (isVtt) {
-      res.status(upstream.status);
+      res.status(upstreamStatus);
       res.setHeader("Content-Type", "text/vtt; charset=utf-8");
       res.setHeader("Cache-Control", "public, max-age=3600");
-      const vttText = await upstream.text();
-      res.send(vttText);
+      res.send(upstreamText ?? "");
+      return;
+    }
+
+    if (upstreamText !== null) {
+      res.status(upstreamStatus);
+      const mediaMime = getMediaContentType(finalTarget, contentType);
+      res.setHeader("Content-Type", mediaMime);
+      res.setHeader("Cache-Control", "public, max-age=60");
+      res.send(upstreamText);
       return;
     }
 
     // Binary media segment or direct video (.ts, .m4s, .mp4, .mkv, .webm, .aac, .key, etc.)
-    res.status(upstream.status);
+    res.status(upstreamStatus);
     const mediaMime = getMediaContentType(finalTarget, contentType);
     res.setHeader("Content-Type", mediaMime);
     res.setHeader("Cache-Control", "public, max-age=60");
-    if (upstream.headers.get("content-range")) {
-      res.setHeader("Content-Range", upstream.headers.get("content-range")!);
+    if (upstreamHeaders?.get("content-range")) {
+      res.setHeader("Content-Range", upstreamHeaders.get("content-range")!);
     }
-    if (upstream.headers.get("accept-ranges")) {
-      res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges")!);
+    if (upstreamHeaders?.get("accept-ranges")) {
+      res.setHeader("Accept-Ranges", upstreamHeaders.get("accept-ranges")!);
     }
-    const len = upstream.headers.get("content-length");
+    const len = upstreamHeaders?.get("content-length");
     if (len) res.setHeader("Content-Length", len);
 
     if (req.method === "HEAD") {
@@ -494,11 +567,10 @@ export async function handleUniversalCorsProxy(req: Request, res: Response) {
       return;
     }
 
-    if (upstream.body) {
-      Readable.fromWeb(upstream.body as any).pipe(res);
+    if (upstreamBody) {
+      Readable.fromWeb(upstreamBody as any).pipe(res);
     } else {
-      const buffer = await upstream.arrayBuffer();
-      res.send(Buffer.from(buffer));
+      res.send(Buffer.from(upstreamArrayBuffer ?? new ArrayBuffer(0)));
     }
   } catch (err: any) {
     res.status(502).json({ error: `Universal CORS proxy fetch failed: ${err.message}` });
@@ -686,7 +758,9 @@ export async function handleStreamProxy(req: Request, res: Response) {
           contentType.includes("m3u8") ||
           target.includes(".m3u8") ||
           finalTarget.includes(".m3u8") ||
-          (contentType.includes("text/plain") && /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
+          /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(finalTarget) ||
+          ((contentType.includes("text/plain") || contentType.includes("text/html")) &&
+            /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
           /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget);
 
         if (isM3u) {
@@ -905,6 +979,8 @@ export function handleConsoleOverview(req: Request, res: Response) {
     };
 
     data.tvBroProof = {
+      httpHumanEngineReady: tvBro.httpHumanEngineReady,
+      cdpNetworkMonitorReady: tvBro.cdpNetworkMonitorReady,
       playwrightReady: tvBro.playwrightReady,
       chromiumBinary: tvBro.chromiumBinary,
       heartbeat: tvBro.heartbeat,

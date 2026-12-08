@@ -196,7 +196,7 @@ export default function BrowsePage() {
   const handlePlaywrightDeepScan = async () => {
     if (!currentUrl || isPlaywrightScanning) return;
     setIsPlaywrightScanning(true);
-    setScanMessage("Headless Chromium başlatılıyor ve akış analiz ediliyor...");
+    setScanMessage("TV-Bro Çift Modlu Motor (HTTP İnsan + Chrome F12 CDP) akışı analiz ediyor...");
     try {
       const res = await fetch("/api/browse/playwright", {
         method: "POST",
@@ -206,20 +206,29 @@ export default function BrowsePage() {
           timeoutMs: 15000,
           ua: userAgent,
           targetType,
+          mode: "auto",
         }),
       });
       const data = await res.json();
       if (res.ok && data.streams) {
+        const modeLabel =
+          data.engineMode === "http_human"
+            ? "HTTP İnsan Motoru"
+            : data.engineMode === "cdp_playwright"
+            ? `Chrome F12 CDP (${data.cdpEventsCaptured || 0} ağ olayı)`
+            : `Hibrit Motor (HTTP + F12 CDP ${data.cdpEventsCaptured || 0} olay)`;
         if (data.streams.length > 0) {
           setStreams((prev) => {
             const existingUrls = new Set(data.streams.map((s: any) => s.url));
             return [...data.streams, ...prev.filter((s) => !existingUrls.has(s.url))];
           });
           setScanMessage(
-            `${data.streams.length} akış yakalandı ve ${data.dbSyncedCount ?? data.streams.length} kayıt Ana Konsol DB'ye işlendi!`
+            `${modeLabel}: ${data.streams.length} akış yakalandı (${data.dbSyncedCount ?? data.streams.length} kayıt Konsol DB'ye işlendi).`
           );
         } else {
-          setScanMessage("Sayfada gizli M3U8/MP4 akışı tetiklenemedi. Sayfa içi oynat butonuna tıklamayı deneyin.");
+          setScanMessage(
+            `${modeLabel}: Gizli M3U8/MP4 tetiklenemedi. Sayfa içi oynat butonuna tıklamayı deneyin.`
+          );
         }
       } else {
         setScanMessage(data.error || "Derin tarama tamamlanamadı.");

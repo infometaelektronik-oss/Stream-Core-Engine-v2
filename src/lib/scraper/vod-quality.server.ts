@@ -148,7 +148,8 @@ export function normalizeVodQualityFields(val: ValidationResult): {
 export async function selectBestFullHdStream(
   rawCandidates: string[],
   referer: string,
-  titleHint = ""
+  titleHint = "",
+  extraHeadersByUrl?: Record<string, Record<string, string>>
 ): Promise<{ url: string; val: ValidationResult } | null> {
   const expanded = expandHigherQualitySiblings(rawCandidates)
     .filter((u) => !isNonPlayableWrapperUrl(u) && !isAudioOnlyOrSubVariantUrl(u) && !isShortOrTrailer(titleHint, u));
@@ -162,7 +163,7 @@ export async function selectBestFullHdStream(
     if (probed >= 7) break;
     probed++;
 
-    const val = await validateStream(candidate, referer);
+    const val = await validateStream(candidate, referer, undefined, extraHeadersByUrl?.[candidate]);
     if (!val.ok || !val.isVideo || val.isAudioOnly) continue;
     if (val.isShortClip || val.isLive) continue;
 
@@ -209,166 +210,210 @@ export async function extractPlaywrightVodStreams(
 
         const ctx = await browser.newContext({
           userAgent:
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Linux; Android 11; TV-Bro/1.0; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
           viewport: { width: 1280, height: 720 },
           locale: "tr-TR",
           ignoreHTTPSErrors: true,
         });
 
-    const vaultCookies = getPlaywrightCookiesForUrl();
-    if (vaultCookies.length > 0) {
-      try {
-        await ctx.addCookies(vaultCookies);
-      } catch {
-        // Fallback: add cookies individually so one malformed cookie never blocks the batch
-        for (const ck of vaultCookies) {
+        const vaultCookies = getPlaywrightCookiesForUrl(pageUrl);
+        if (vaultCookies.length > 0) {
           try {
-            await ctx.addCookies([ck]);
+            await ctx.addCookies(vaultCookies);
+          } catch {
+            for (const ck of vaultCookies) {
+              try {
+                await ctx.addCookies([ck]);
+              } catch {}
+            }
+          }
+        }
+
+        const page = await ctx.newPage();
+        await page.addInitScript(() => {
+          try {
+            Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+          } catch {}
+        });
+
+        const pendingChecks: Promise<void>[] = [];
+
+        const maybeRecord = (u: string, ct = "") => {
+          if (!u || isNonPlayableWrapperUrl(u) || isAudioOnlyOrSubVariantUrl(u)) return;
+          const lower = u.toLowerCase();
+          if (
+            lower.includes(".m3u8") ||
+            lower.includes(".mp4") ||
+            lower.includes(".mpd") ||
+            /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(lower) ||
+            ct.includes("mpegurl") ||
+            ct.includes("dash+xml") ||
+            ct.includes("video/")
+          ) {
+            captured.add(u);
+          }
+        };
+
+        // F12 Chrome DevTools Protocol (CDP) Network Interception
+        const attachCdpNetworkMonitor = async (targetPage: any) => {
+          try {
+            const cdp = await ctx.newCDPSession(targetPage);
+            await cdp.send("Network.enable");
+            const metaMap = new Map<string, { url: string; ct: string }>();
+
+            cdp.on("Network.responseReceived", (ev: any) => {
+              const resUrl = ev?.response?.url || "";
+              const status = Number(ev?.response?.status || 0);
+              const headers = ev?.response?.headers || {};
+              const ct = String(headers["content-type"] || headers["Content-Type"] || "").toLowerCase();
+              if (!resUrl || status < 200 || status >= 400) return;
+              maybeRecord(resUrl, ct);
+
+              const mightContainStreamPayload =
+                ct.includes("mpegurl") ||
+                ct.includes("text/plain") ||
+                (ct.includes("text/html") && /\/(?:list|m3u|hls|playlist|embed|player|video)\//i.test(resUrl)) ||
+                /admin-ajax\.php/i.test(resUrl) ||
+                ct.includes("application/json");
+              if (mightContainStreamPayload && !/\.(js|css|svg|png|jpe?g|webp|woff)/i.test(resUrl)) {
+                metaMap.set(ev.requestId, { url: resUrl, ct });
+              }
+            });
+
+            cdp.on("Network.loadingFinished", (ev: any) => {
+              const meta = metaMap.get(ev.requestId);
+              if (!meta) return;
+              metaMap.delete(ev.requestId);
+              const p = cdp
+                .send("Network.getResponseBody", { requestId: ev.requestId })
+                .then((bodyRes: any) => {
+                  const bodyText = bodyRes?.base64Encoded
+                    ? Buffer.from(bodyRes.body || "", "base64").toString("utf8")
+                    : String(bodyRes?.body || "");
+                  if (!bodyText) return;
+                  if (bodyText.includes("#EXTM3U") && !isNonPlayableWrapperUrl(meta.url) && !isAudioOnlyOrSubVariantUrl(meta.url)) {
+                    captured.add(meta.url);
+                  } else if (bodyText.includes(".m3u8") || bodyText.includes(".mp4") || bodyText.includes("/manifests/")) {
+                    const matches = bodyText.replace(/\\\//g, "/").match(/https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4|mpd)(?:\?[^\s"'<>\\]*)?/gi) || [];
+                    for (const m of matches) maybeRecord(m);
+                  }
+                })
+                .catch(() => {});
+              pendingChecks.push(p);
+            });
+          } catch {}
+        };
+
+        const attachNetworkListeners = (targetPage: any) => {
+          targetPage.on("request", (req: any) => maybeRecord(req.url()));
+          targetPage.on("response", (res: any) => {
+            const resUrl = res.url();
+            const ct = (res.headers()["content-type"] || "").toLowerCase();
+            maybeRecord(resUrl, ct);
+          });
+        };
+
+        await attachCdpNetworkMonitor(page);
+        attachNetworkListeners(page);
+
+        try {
+          await page.goto(pageUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+        } catch {}
+
+        await page.evaluate(() => window.scrollBy(0, 320)).catch(() => {});
+        await page.waitForTimeout(800);
+
+        // Trigger hidden/visible WordPress AJAX source tabs (e.g., HDFilmCehennemi data-post-id / SetPlay)
+        await page
+          .evaluate(() => {
+            const btns = Array.from(document.querySelectorAll("a[data-post-id], button[data-post-id], .sourceslist a, .player-tabs a"));
+            for (const b of btns.slice(0, 2)) {
+              try {
+                (b as HTMLElement).click();
+              } catch {}
+            }
+          })
+          .catch(() => {});
+
+        const clickSelectors = [
+          "#fimcnt_pb",
+          "#fimcnt",
+          ".vjs-big-play-button",
+          ".jw-icon-playback",
+          ".plyr__control--overlaid",
+          "button[aria-label*='Oynat']",
+          "button[aria-label*='Play']",
+          "a:has-text('Hemen İzle')",
+          "button:has-text('Hemen İzle')",
+          "button:has-text('İzle')",
+          "button:has-text('1080')",
+          "a:has-text('1080')",
+        ];
+
+        for (const sel of clickSelectors) {
+          try {
+            const loc = page.locator(sel).first();
+            if (await loc.isVisible({ timeout: 250 })) {
+              await loc.click({ timeout: 500 });
+              await page.waitForTimeout(700);
+            }
           } catch {}
         }
-      }
-    }
 
-    const page = await ctx.newPage();
-    await page.addInitScript(() => {
-      try {
-        Object.defineProperty(navigator, "webdriver", { get: () => undefined });
-      } catch {}
-    });
-
-    const pendingChecks: Promise<void>[] = [];
-
-    const maybeRecord = (u: string, ct = "") => {
-      if (!u || isNonPlayableWrapperUrl(u) || isAudioOnlyOrSubVariantUrl(u)) return;
-      const lower = u.toLowerCase();
-      if (
-        lower.includes(".m3u8") ||
-        lower.includes(".mp4") ||
-        lower.includes(".mpd") ||
-        /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(lower) ||
-        ct.includes("mpegurl") ||
-        ct.includes("dash+xml") ||
-        ct.includes("video/")
-      ) {
-        captured.add(u);
-      }
-    };
-
-    const attachNetworkListeners = (targetPage: any) => {
-      targetPage.on("request", (req: any) => maybeRecord(req.url()));
-      targetPage.on("response", (res: any) => {
-        const resUrl = res.url();
-        const ct = (res.headers()["content-type"] || "").toLowerCase();
-        maybeRecord(resUrl, ct);
-
-        if (
-          res.status() >= 200 &&
-          res.status() < 400 &&
-          (ct.includes("text/plain") || /\/(?:list|m3u|hls|playlist)\/[a-zA-Z0-9_-]{8,}/i.test(resUrl)) &&
-          !/\.(js|css|html|json|svg|png|jpe?g|webp|woff)/i.test(resUrl)
-        ) {
-          const p = res
-            .text()
-            .then((txt: string) => {
-              if (txt && txt.includes("#EXTM3U") && !isNonPlayableWrapperUrl(resUrl) && !isAudioOnlyOrSubVariantUrl(resUrl)) {
-                captured.add(resUrl);
+        // Trigger playback inside embedded player iframes
+        for (const frame of page.frames()) {
+          if (frame === page.mainFrame()) continue;
+          for (const fSel of ["#fimcnt_pb", ".vjs-big-play-button", ".jw-icon-playback", ".plyr__control--overlaid", "button[aria-label*='Play']", "video"]) {
+            try {
+              const fl = frame.locator(fSel).first();
+              if (await fl.isVisible({ timeout: 200 })) {
+                await fl.click({ timeout: 400 });
+                await page.waitForTimeout(600);
+                break;
               }
-            })
-            .catch(() => {});
-          pendingChecks.push(p);
-        }
-      });
-    };
-
-    attachNetworkListeners(page);
-
-    try {
-      await page.goto(pageUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-    } catch {}
-
-    // Scroll slightly so lazy player iframes initialize
-    await page.evaluate(() => window.scrollBy(0, 320)).catch(() => {});
-    await page.waitForTimeout(800);
-
-    const clickSelectors = [
-      "#fimcnt_pb",
-      "#fimcnt",
-      ".vjs-big-play-button",
-      ".jw-icon-playback",
-      ".plyr__control--overlaid",
-      "button[aria-label*='Oynat']",
-      "button[aria-label*='Play']",
-      "a:has-text('Hemen İzle')",
-      "button:has-text('Hemen İzle')",
-      "button:has-text('İzle')",
-      "button:has-text('1080')",
-      "a:has-text('1080')",
-    ];
-
-    for (const sel of clickSelectors) {
-      try {
-        const loc = page.locator(sel).first();
-        if (await loc.isVisible({ timeout: 250 })) {
-          await loc.click({ timeout: 500 });
-          await page.waitForTimeout(700);
-        }
-      } catch {}
-    }
-
-    // Trigger playback inside embedded player iframes (e.g. HotStream, Vidmoly, FastPlay, SetPlay)
-    for (const frame of page.frames()) {
-      if (frame === page.mainFrame()) continue;
-      for (const fSel of ["#fimcnt_pb", ".vjs-big-play-button", ".jw-icon-playback", ".plyr__control--overlaid", "button[aria-label*='Play']", "video"]) {
-        try {
-          const fl = frame.locator(fSel).first();
-          if (await fl.isVisible({ timeout: 200 })) {
-            await fl.click({ timeout: 400 });
-            await page.waitForTimeout(600);
-            break;
+            } catch {}
           }
-        } catch {}
-      }
-    }
-
-    await page.waitForTimeout(2600);
-    await Promise.allSettled(pendingChecks.splice(0));
-
-    // If no streams captured yet, inspect DOM lazy iframes/embed URLs (e.g., HotStream, Vidmoly, SetPlay) and open with Referer
-    if (captured.size === 0) {
-      const embedUrls = await page
-        .evaluate(() => {
-          const out: string[] = [];
-          document.querySelectorAll("iframe").forEach((f) => {
-            const s = f.getAttribute("src") || f.getAttribute("data-src") || f.getAttribute("data-litespeed-src");
-            if (s && s.startsWith("http")) out.push(s);
-          });
-          const rawMatches =
-            document.body.innerHTML.match(
-              /https?:\/\/[^\s"'<>]+(?:hotstream\.club|vidmoly|setplay|fastplay|ok\.ru\/videoembed|sibnet\.ru\/shell)[^\s"'<>]*/gi
-            ) || [];
-          for (const u of rawMatches) out.push(u);
-          return Array.from(new Set(out));
-        })
-        .catch(() => [] as string[]);
-
-      for (const emb of embedUrls.filter((u: string) => !/youtube|twitter|facebook|doubleclick/i.test(u)).slice(0, 2)) {
-        let ep: any = null;
-        try {
-          ep = await ctx.newPage();
-          attachNetworkListeners(ep);
-          await ep.setExtraHTTPHeaders({ Referer: pageUrl });
-          await ep.goto(emb, { waitUntil: "domcontentloaded", timeout: 9000, referer: pageUrl }).catch(() => {});
-          await ep.waitForTimeout(2200);
-          await ep.locator(".jw-icon-playback, .vjs-big-play-button, .plyr__control--overlaid, video").first().click({ timeout: 600 }).catch(() => {});
-          await ep.waitForTimeout(1500);
-          await Promise.allSettled(pendingChecks.splice(0));
-          await ep.close();
-          if (captured.size > 0) break;
-        } catch {
-          if (ep) await ep.close().catch(() => {});
         }
-      }
-    }
+
+        await page.waitForTimeout(2600);
+        await Promise.allSettled(pendingChecks.splice(0));
+
+        if (captured.size === 0) {
+          const embedUrls = await page
+            .evaluate(() => {
+              const out: string[] = [];
+              document.querySelectorAll("iframe").forEach((f) => {
+                const s = f.getAttribute("src") || f.getAttribute("data-src") || f.getAttribute("data-litespeed-src");
+                if (s && s.startsWith("http")) out.push(s);
+              });
+              const rawMatches =
+                document.body.innerHTML.match(
+                  /https?:\/\/[^\s"'<>]+(?:hotstream\.club|vidmoly|setplay|fastplay|ok\.ru\/videoembed|sibnet\.ru\/shell)[^\s"'<>]*/gi
+                ) || [];
+              for (const u of rawMatches) out.push(u);
+              return Array.from(new Set(out));
+            })
+            .catch(() => [] as string[]);
+
+          for (const emb of embedUrls.filter((u: string) => !/youtube|twitter|facebook|doubleclick/i.test(u)).slice(0, 2)) {
+            let ep: any = null;
+            try {
+              ep = await ctx.newPage();
+              await attachCdpNetworkMonitor(ep);
+              attachNetworkListeners(ep);
+              await ep.setExtraHTTPHeaders({ Referer: pageUrl });
+              await ep.goto(emb, { waitUntil: "domcontentloaded", timeout: 9000, referer: pageUrl }).catch(() => {});
+              await ep.waitForTimeout(2200);
+              await ep.locator(".jw-icon-playback, .vjs-big-play-button, .plyr__control--overlaid, video").first().click({ timeout: 600 }).catch(() => {});
+              await ep.waitForTimeout(1500);
+              await Promise.allSettled(pendingChecks.splice(0));
+              await ep.close();
+              if (captured.size > 0) break;
+            } catch {
+              if (ep) await ep.close().catch(() => {});
+            }
+          }
+        }
 
     // Inspect child iframes & <video>/<source> elements
     for (const frame of [page.mainFrame(), ...page.frames()]) {

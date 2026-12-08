@@ -26,8 +26,19 @@ import {
 import { parseRetryAfterSeconds } from "./user-agents";
 import { isSelfReferencingProxy, invalidateProxyCache, loadProxies, reportProxy } from "./proxy.server";
 import { telemetry } from "./fetch.server";
-import { extractFirstMediaSegment, tierFromBitrateKbps } from "./validate.server";
+import { extractFirstMediaSegment, tierFromBitrateKbps, hlsAudioIsSeparate, inspectBinaryMediaBytes } from "./validate.server";
 import { normalizeVodQualityFields } from "./vod-quality.server";
+import {
+  unpackJs,
+  decodeVoeStream,
+  decodeCryptoJsOpenSsl,
+  decodeSpgCerceveUrls,
+  computeSpgXSpHeader,
+  titleScore,
+  deepExtract,
+} from "./regex.server";
+import { decryptPasteSh } from "./forum-crawler.server";
+import { reconcileMovieCrawlQueue } from "./turkish-media-crawler.server";
 import {
   requireApiAccess,
   isApiKeyRequired,
@@ -587,5 +598,130 @@ test("DB salvage also preserves engine_settings and operational tables", () => {
     for (const suffix of ["", "-wal", "-shm", "-journal"]) {
       if (fs.existsSync(`${tmpSource}${suffix}`)) fs.unlinkSync(`${tmpSource}${suffix}`);
     }
+  }
+});
+
+test("VyseTV ported decoders: unpackJs, VOE, CryptoJS OpenSSL, SPG XOR, X-Sp header, paste.sh, titleScore", () => {
+  // 1. Dean Edwards unpacker
+  const packed = `eval(function(p,a,c,k,e,d){while(c--)if(k[c])p=p.replace(new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),k[c]);return p;}('0 1="2://3.4/5.6";',7,7,'var|u|https|cdn|test|movie|m3u8'.split('|'),0,{}))`;
+  const unpacked = unpackJs(packed);
+  assert.ok(unpacked.includes("https://cdn.test/movie.m3u8"));
+
+  // 2. deepExtract finds aHR0c... base64 URLs and FastPlay relative manifest
+  const ahr0c = Buffer.from("https://edge.example.org/movie/1080.m3u8", "utf8").toString("base64");
+  const deep = deepExtract(`const x = "${ahr0c}"; var cfg = { stream: "/manifests/abc123/master.txt?verify=99" };`, "https://fastplay.mom/video/abc123");
+  assert.ok(deep.includes("https://edge.example.org/movie/1080.m3u8"));
+  assert.ok(deep.includes("https://fastplay.mom/manifests/abc123/master.txt?verify=99"));
+
+  // 3. CryptoJS OpenSSL JSON {ct, iv, s} roundtrip
+  const pass = "hotstream-secret";
+  const salt = Buffer.from("0102030405060708", "hex");
+  let d = Buffer.alloc(0);
+  let prev = Buffer.alloc(0);
+  while (d.length < 48) {
+    prev = crypto.createHash("md5").update(Buffer.concat([prev, Buffer.from(pass), salt])).digest();
+    d = Buffer.concat([d, prev]);
+  }
+  const key = d.subarray(0, 32);
+  const iv = d.subarray(32, 48);
+  const cipher = crypto.createCipheriv("aes-256-cbc", key, iv);
+  const ct = Buffer.concat([cipher.update(Buffer.from('{"videoSource":"https://hotstream.club/list/xyz999"}')), cipher.final()]);
+  const decJson = decodeCryptoJsOpenSsl(
+    JSON.stringify({ ct: ct.toString("base64"), iv: iv.toString("hex"), s: salt.toString("hex") }),
+    pass
+  );
+  assert.ok(decJson && decJson.includes("https://hotstream.club/list/xyz999"));
+
+  // 4. SPG.cerceve XOR decode & X-Sp FNV-1a proof header
+  const plainUrl = "https://fastplay.mom/video/test1|tr";
+  const xorKey = Buffer.from("key123");
+  const xorCipher = Buffer.from(plainUrl.split("").map((ch, idx) => ch.charCodeAt(0) ^ xorKey[idx % xorKey.length]));
+  const spgUrls = decodeSpgCerceveUrls(`SPG.cerceve("b2", "${xorCipher.toString("base64")}", "${xorKey.toString("base64")}")`);
+  assert.deepEqual(spgUrls, ["https://fastplay.mom/video/test1"]);
+  const xsp = computeSpgXSpHeader("sp_token", 1730000000);
+  assert.match(xsp, /^1730000000\.[a-z0-9]+\.[0-9a-f]+$/);
+
+  // 5. VOE ROT13 + base64 + charCode-3 decoder
+  const voeJson = JSON.stringify({ source: "https://voe.example.org/hls/master.m3u8" });
+  const stepRev = Buffer.from(voeJson, "utf8").toString("base64").split("").reverse().join("");
+  const stepShift = Buffer.from(
+    stepRev.split("").map((c) => String.fromCharCode(c.charCodeAt(0) + 3)).join(""),
+    "latin1"
+  ).toString("base64");
+  const stepRot = stepShift.replace(/[A-Za-z]/g, (c) => {
+    const b = c <= "Z" ? 65 : 97;
+    return String.fromCharCode(((c.charCodeAt(0) - b + 13) % 26) + b);
+  });
+  const voeOut = decodeVoeStream(`<script type="application/json">["${stepRot}"]</script>`);
+  assert.deepEqual(voeOut, ["https://voe.example.org/hls/master.m3u8"]);
+
+  // 6. paste.sh PBKDF2-SHA512 decryptor
+  const pastePass = "p123srv456cli789https://paste.sh";
+  const pasteSalt = Buffer.from("1122334455667788", "hex");
+  const pasteDerived = crypto.pbkdf2Sync(Buffer.from(pastePass, "utf8"), pasteSalt, 1, 48, "sha512");
+  const pCipher = crypto.createCipheriv("aes-256-cbc", pasteDerived.subarray(0, 32), pasteDerived.subarray(32, 48));
+  const pCt = Buffer.concat([pCipher.update(Buffer.from("#EXTM3U\nhttps://iptv.example.org/live.m3u8")), pCipher.final()]);
+  const pBlob = Buffer.concat([Buffer.from("Salted__"), pasteSalt, pCt]).toString("base64");
+  const pastePlain = decryptPasteSh(pBlob, "p123", "srv456", "cli789");
+  assert.ok(pastePlain && pastePlain.includes("https://iptv.example.org/live.m3u8"));
+
+  // 7. Title scoring
+  assert.equal(titleScore("Bergen", "Bergen"), 100);
+  assert.ok(titleScore("Bergen", "Bergen (2022)", 2022) >= 60);
+  assert.ok(titleScore("Matrix", "Other Film") < 20);
+});
+
+test("VyseTV media validation: hlsAudioIsSeparate, binary magic-bytes, and movie queue reconciliation", () => {
+  assert.equal(
+    hlsAudioIsSeparate(`#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="TR",URI="eng~audio.txt"`),
+    true
+  );
+  assert.equal(hlsAudioIsSeparate(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000\n1080p.m3u8`), false);
+
+  // MPEG-TS sync byte 0x47 every 188 bytes
+  const tsBuf = Buffer.alloc(400, 0);
+  tsBuf[0] = 0x47;
+  tsBuf[188] = 0x47;
+  tsBuf[376] = 0x47;
+  assert.equal(inspectBinaryMediaBytes(tsBuf).valid, true);
+
+  // MP4 ftyp header
+  const mp4Buf = Buffer.from("\x00\x00\x00\x20ftypisom\x00\x00\x02\x00", "latin1");
+  assert.equal(inspectBinaryMediaBytes(mp4Buf).valid, true);
+
+  // Fake 200 HTML page disguised as segment
+  const fakeHtml = Buffer.from("<!DOCTYPE html><html><body>403 Forbidden</body></html>", "utf8");
+  assert.equal(inspectBinaryMediaBytes(fakeHtml).valid, false);
+
+  // Movie crawl queue reconciliation: skip wp-json/oembed & revive false-done movie jobs
+  const db = getRawDb();
+  const idOembed = `unit_oembed_${crypto.randomUUID()}`;
+  const idMovieDone = `unit_movie_done_${crypto.randomUUID()}`;
+  const urlOembed = `https://www.hdfilmcehennemi.land/wp-json/oembed/1.0/embed?url=test-${Date.now()}`;
+  const urlMovieDone = `https://www.hdfilmcehennemi.land/film/unit-movie-${Date.now()}/`;
+  const now = new Date().toISOString();
+
+  try {
+    db.prepare(`INSERT INTO crawl_jobs (id, url, depth, status, attempts, created_at) VALUES (?, ?, 1, 'queued', 0, ?)`).run(
+      idOembed,
+      urlOembed,
+      now
+    );
+    db.prepare(`INSERT INTO crawl_jobs (id, url, depth, status, attempts, created_at) VALUES (?, ?, 1, 'done', 1, ?)`).run(
+      idMovieDone,
+      urlMovieDone,
+      now
+    );
+
+    const rec = reconcileMovieCrawlQueue();
+    assert.ok(rec.cleanedOembed >= 1);
+    assert.ok(rec.requeuedMovies >= 1);
+
+    const oembedRow = db.prepare(`SELECT status FROM crawl_jobs WHERE id = ?`).get(idOembed) as { status: string };
+    const movieRow = db.prepare(`SELECT status FROM crawl_jobs WHERE id = ?`).get(idMovieDone) as { status: string };
+    assert.equal(oembedRow.status, "skipped");
+    assert.equal(movieRow.status, "queued");
+  } finally {
+    db.prepare(`DELETE FROM crawl_jobs WHERE id IN (?, ?)`).run(idOembed, idMovieDone);
   }
 });

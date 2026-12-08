@@ -131,7 +131,7 @@ function isMediaNavOrStaticPath(fullUrl: string, listingUrl: string): boolean {
       return true;
     }
     if (
-      /\/(?:tur|kategori|category|yonetmen|oyuncu|ulke|yil|etiket|tag|sayfa|page|filmizle|liste|araclar|yardim|uyelik|kullanim|account|izleyici-temsilcisi|arsiv|author|feed|wp-content|wp-includes)\//i.test(
+      /\/(?:tur|kategori|category|yonetmen|oyuncu|ulke|yil|etiket|tag|sayfa|page|filmizle|liste|araclar|yardim|uyelik|kullanim|account|izleyici-temsilcisi|arsiv|author|feed|wp-content|wp-includes|wp-json)\//i.test(
         `${path}/`
       )
     ) {
@@ -429,9 +429,12 @@ export function parseHtmlCatalogAndNextPage(
     if (!isStrictMovieOrSeriesItem(title, canon)) return;
 
     const isPortalDetailUrl =
-      /\/(?:izle|diziler|dizi|film|dizi-izle|film-izle|detay|bolumler)\//i.test(linkPath) ||
+      /\/(?:izle|diziler|dizi|film|filmlerss|dizi-izle|film-izle|detay|bolumler)\//i.test(linkPath) ||
       /-izle(?:-|\d|\/|$)|-bolum(?:-|\d|\/|$)|-detay(?:-|\d|\/|$)|--\d{5,}$/i.test(linkPath) ||
-      ((portalHost.includes("infilmizle") || portalHost.includes("filmmakinesi") || portalHost.includes("fullhdfilmizlesene")) &&
+      ((portalHost.includes("infilmizle") ||
+        portalHost.includes("hdonlineizle") ||
+        portalHost.includes("filmmakinesi") ||
+        portalHost.includes("fullhdfilmizlesene")) &&
         /^\/[a-z0-9][a-z0-9-]{4,}\/?$/i.test(linkPath));
 
     if (!isPortalDetailUrl) return;
@@ -511,48 +514,56 @@ export async function discoverCatalogAdaptive(
     }
   };
 
-  // --- PHASE 1: Direct API / JSON Endpoint Discovery ---
+  // --- PHASE 1: Direct API / JSON Endpoint Discovery (WP movies/film/posts) ---
   try {
-    const wpUrl = `${origin}/wp-json/wp/v2/posts?per_page=${Math.min(40, Math.max(12, maxPages * 15))}&page=1`;
-    const apiRes = await smartFetch(wpUrl, {
-      timeoutMs: 6500,
-      kind: "api",
-      country: "TR",
-      attempts: 1,
-    });
-    if (apiRes.status >= 200 && apiRes.status < 300 && apiRes.text && apiRes.text.trim().startsWith("[")) {
-      pagesScanned++;
-      const posts = JSON.parse(apiRes.text) as Array<any>;
-      for (const post of posts) {
-        const rawTitle = cleanTitle(String(post?.title?.rendered || post?.title || ""));
-        const link = String(post?.link || post?.url || "");
-        const canon = canonicalizeMediaUrl(link, origin);
-        if (!canon || !rawTitle || isMediaNavOrStaticPath(canon, target.url)) continue;
-        pushUnique({
-          title: rawTitle,
-          type: inferMediaType(rawTitle, canon, defaultType),
-          source: target.platform,
-          url: canon,
-          strategy: "api_json",
-        });
-      }
-      if (dedup.size > 0) {
-        logs.push(`[API/JSON] ${target.platform}: /wp-json üzerinden ${dedup.size} içerik hızlıca çekildi.`);
-        return {
-          items: Array.from(dedup.values()),
-          pagesScanned,
-          strategyUsed: "api_json",
-          logs,
-        };
+    const perPage = Math.min(40, Math.max(12, maxPages * 15));
+    const wpEndpoints =
+      defaultType === "movie"
+        ? [`${origin}/wp-json/wp/v2/movies?per_page=${perPage}&page=1`, `${origin}/wp-json/wp/v2/film?per_page=${perPage}&page=1`, `${origin}/wp-json/wp/v2/posts?per_page=${perPage}&page=1`]
+        : [`${origin}/wp-json/wp/v2/posts?per_page=${perPage}&page=1`];
+
+    for (const wpUrl of wpEndpoints) {
+      const apiRes = await smartFetch(wpUrl, {
+        timeoutMs: 6500,
+        kind: "api",
+        country: "TR",
+        attempts: 1,
+      });
+      if (apiRes.status >= 200 && apiRes.status < 300 && apiRes.text && apiRes.text.trim().startsWith("[")) {
+        pagesScanned++;
+        const posts = JSON.parse(apiRes.text) as Array<any>;
+        for (const post of posts) {
+          const rawTitle = cleanTitle(String(post?.title?.rendered || post?.title || ""));
+          const link = String(post?.link || post?.url || "");
+          const effectiveOrigin = apiRes.finalUrl ? new URL(apiRes.finalUrl).origin : origin;
+          const canon = canonicalizeMediaUrl(link, effectiveOrigin);
+          if (!canon || !rawTitle || isMediaNavOrStaticPath(canon, target.url)) continue;
+          pushUnique({
+            title: rawTitle,
+            type: inferMediaType(rawTitle, canon, defaultType),
+            source: target.platform,
+            url: canon,
+            strategy: "api_json",
+          });
+        }
+        if (dedup.size > 0) {
+          logs.push(`[API/JSON] ${target.platform}: /wp-json üzerinden ${dedup.size} içerik hızlıca çekildi.`);
+          return {
+            items: Array.from(dedup.values()),
+            pagesScanned,
+            strategyUsed: "api_json",
+            logs,
+          };
+        }
       }
     }
   } catch {
     /* not WP-JSON, proceed to Phase 2 */
   }
 
-  // --- PHASE 2: robots.txt + sitemap.xml Discovery ---
+  // --- PHASE 2: robots.txt + sitemap.xml Discovery (also handles valid XML returned with HTTP 404 like WordPress custom sitemaps) ---
   try {
-    const sitemapUrls = new Set<string>([`${origin}/sitemap.xml`, `${origin}/sitemap/index.xml`]);
+    const sitemapUrls = new Set<string>([`${origin}/sitemap.xml`, `${origin}/wp-sitemap.xml`, `${origin}/sitemap/index.xml`]);
     const robotsRes = await smartFetch(`${origin}/robots.txt`, {
       timeoutMs: 4500,
       kind: "document",
@@ -563,41 +574,49 @@ export async function discoverCatalogAdaptive(
       const matches = robotsRes.text.matchAll(/^Sitemap:\s*(https?:\/\/\S+)/gim);
       for (const m of matches) {
         try {
-          if (new URL(m[1]).hostname.replace(/^www\./, "") === portalHost) {
+          const mHost = new URL(m[1]).hostname.replace(/^www\./, "");
+          const robotsFinalHost = robotsRes.finalUrl ? new URL(robotsRes.finalUrl).hostname.replace(/^www\./, "") : portalHost;
+          if (mHost === portalHost || mHost === robotsFinalHost) {
             sitemapUrls.add(m[1].trim());
           }
         } catch {}
       }
     }
 
-    for (const smUrl of Array.from(sitemapUrls).slice(0, 2)) {
+    for (const smUrl of Array.from(sitemapUrls).slice(0, 3)) {
       const smRes = await smartFetch(smUrl, {
         timeoutMs: 6500,
         kind: "document",
         country: "TR",
         attempts: 1,
       });
-      if (smRes.status < 200 || smRes.status >= 400 || !smRes.text) continue;
-      pagesScanned++;
-      const parsed = parseSitemapXml(smRes.text, target.url);
+      const smText = smRes.text || "";
+      const isXmlSitemap = smText.includes("<urlset") || smText.includes("<sitemapindex");
+      if (!isXmlSitemap && (smRes.status < 200 || smRes.status >= 400)) continue;
+      if (!isXmlSitemap) continue;
 
-      // Prioritize movie/series sitemaps
+      pagesScanned++;
+      const effectiveBase = smRes.finalUrl || target.url;
+      const parsed = parseSitemapXml(smText, effectiveBase);
+
+      // Prioritize movie or series sitemaps matching target type
       const prioritizedChildren = parsed.childSitemaps.sort((a, b) => {
-        const aScore = /(film|movie|dizi|series|bolum)/i.test(a) ? 0 : 1;
-        const bScore = /(film|movie|dizi|series|bolum)/i.test(b) ? 0 : 1;
-        return aScore - bScore;
+        const aPref = defaultType === "movie" ? (/(film|movie)/i.test(a) ? 0 : /(dizi|series)/i.test(a) ? 2 : 1) : (/(dizi|series|bolum)/i.test(a) ? 0 : 1);
+        const bPref = defaultType === "movie" ? (/(film|movie)/i.test(b) ? 0 : /(dizi|series)/i.test(b) ? 2 : 1) : (/(dizi|series|bolum)/i.test(b) ? 0 : 1);
+        return aPref - bPref;
       });
 
-      for (const childUrl of prioritizedChildren.slice(0, Math.min(2, maxPages))) {
+      for (const childUrl of prioritizedChildren.slice(0, Math.min(3, maxPages))) {
         const childRes = await smartFetch(childUrl, {
           timeoutMs: 6500,
           kind: "document",
           country: "TR",
           attempts: 1,
         });
-        if (childRes.status >= 200 && childRes.status < 400 && childRes.text) {
+        const childText = childRes.text || "";
+        if (childText.includes("<urlset") || childText.includes("<sitemapindex")) {
           pagesScanned++;
-          const childParsed = parseSitemapXml(childRes.text, target.url);
+          const childParsed = parseSitemapXml(childText, childRes.finalUrl || effectiveBase);
           const childDefaultType: "movie" | "series" = /(film|movie)/i.test(childUrl)
             ? "movie"
             : /(dizi|series|bolum)/i.test(childUrl)
@@ -679,7 +698,8 @@ export async function discoverCatalogAdaptive(
       break;
     }
 
-    const parsed = parseHtmlCatalogAndNextPage(html, currentUrl, target.platform, defaultType, "http_cheerio");
+    const effectivePageUrl = httpRes.finalUrl || currentUrl;
+    const parsed = parseHtmlCatalogAndNextPage(html, effectivePageUrl, target.platform, defaultType, "http_cheerio");
     parsed.items.forEach(pushUnique);
     nextCandidateUrl = parsed.nextPageUrl || parsed.loadMoreApiUrl;
 

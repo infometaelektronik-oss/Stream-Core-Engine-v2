@@ -133,6 +133,7 @@ export function classifyBrowseCapture(input: CapturePersistInput): {
     } else if (
       url.toLowerCase().includes(".mp4") ||
       url.toLowerCase().includes(".mkv") ||
+      /\/manifests\/[^?\s]+\/master\.txt|hotstream\.club\/list\/|hdonlineizle|filmlerss|hdfilmcehennemi|filmmakinesi|fullhdfilmizlesene/i.test(combined) ||
       /film|movie|sinema|izle|hdfilm/i.test(combined)
     ) {
       persistedType = "movie";
@@ -353,6 +354,8 @@ export function listTvBroDbStreams(limit = 60) {
       ? "mp4"
       : lowerUrl.includes(".mpd")
       ? "dash"
+      : lowerUrl.includes(".m3u8") || /\/manifests\/[^?\s]+\/master\.txt|hotstream\.club\/(?:list|m3u)\//i.test(lowerUrl)
+      ? "hls"
       : "hls";
     return {
       id: row.id,

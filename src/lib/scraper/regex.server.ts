@@ -1,4 +1,6 @@
-// Akıllı URL ayıklayıcı (Madde 5) + isim temizleme (Madde 7) + kategori (Madde 13)
+// Akıllı URL ayıklayıcı (Madde 5) + isim temizleme (Madde 7) + kategori (Madde 13) + VyseTV Unpacker/Decoders
+import crypto from "node:crypto";
+
 export const STREAM_RE =
   /https?:\/\/[^\s'"<>()\\]+?\.(?:m3u8|mp4|ts|mkv|mp3|mpd)(?:\?[^\s'"<>()\\]*)?/gi;
 export const IFRAME_SRC_RE = /<iframe[^>]+src=["']([^"']+)["']/gi;
@@ -271,7 +273,192 @@ function unescapeUrls(text: string) {
   return text.replace(/\\\//g, "/").replace(/\\u002[fF]/g, "/").replace(/&amp;/g, "&");
 }
 
-/** Deep scan: raw regex + unescaped text + player config keys + base64 payloads. */
+/**
+ * Ported from VyseTV (common.dart / scrapers.dart):
+ * Unpacks Dean Edwards eval(function(p,a,c,k,e,d)...) obfuscated player scripts.
+ */
+export function unpackJs(source: string): string {
+  if (!source || !source.includes("eval(function(p,a,c,k,e,")) return source;
+  let current = source;
+  const packerRe =
+    /eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]*?\}\('([\s\S]*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'([\s\S]*?)'\.split\('\|'\)/;
+
+  for (let round = 0; round < 5; round++) {
+    const m = packerRe.exec(current);
+    if (!m) break;
+    const payload = m[1].replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+    const radix = Math.max(2, Math.min(36, parseInt(m[2], 10) || 36));
+    const count = parseInt(m[3], 10) || 0;
+    const dict = m[4].split("|");
+
+    const baseEncode = (num: number): string => {
+      const first = num < radix ? "" : baseEncode(Math.floor(num / radix));
+      const rem = num % radix;
+      return first + (rem > 35 ? String.fromCharCode(rem + 29) : rem.toString(radix));
+    };
+
+    const symtab = new Map<string, string>();
+    for (let c = count - 1; c >= 0; c--) {
+      const key = baseEncode(c);
+      symtab.set(key, dict[c] || key);
+    }
+
+    const unpacked = payload.replace(/\b\w+\b/g, (word) => symtab.get(word) ?? word);
+    current = current.replace(m[0], unpacked);
+  }
+  return current;
+}
+
+/**
+ * Ported from VyseTV (scrapers.dart):
+ * Decodes VOE hidden JSON stream blobs (ROT13 -> junk strip -> base64 -> charCode - 3 -> reverse -> base64 JSON).
+ */
+export function decodeVoeStream(html: string): string[] {
+  const out: string[] = [];
+  if (!html) return out;
+
+  const rot13 = (s: string) =>
+    s.replace(/[A-Za-z]/g, (c) => {
+      const base = c <= "Z" ? 65 : 97;
+      return String.fromCharCode(((c.charCodeAt(0) - base + 13) % 26) + base);
+    });
+
+  const scriptMatches = Array.from(
+    html.matchAll(/<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi)
+  );
+  for (const m of scriptMatches) {
+    const raw = (m[1] || "").trim().replace(/^\[?"|"?\]$/g, "");
+    if (raw.length < 24) continue;
+    try {
+      const r = rot13(raw).replace(/(@\$|\^\^|~@|%\?|\*~|!!|#&)/g, "_").replace(/_/g, "");
+      const b1 = Buffer.from(r, "base64").toString("latin1");
+      let shifted = "";
+      for (let i = 0; i < b1.length; i++) shifted += String.fromCharCode(b1.charCodeAt(i) - 3);
+      const rev = shifted.split("").reverse().join("");
+      const b2 = Buffer.from(rev, "base64").toString("utf8");
+      const json = JSON.parse(b2);
+      for (const k of ["source", "direct_access_url", "file", "hls"]) {
+        if (typeof json?.[k] === "string" && /^https?:\/\//i.test(json[k])) {
+          out.push(json[k]);
+        }
+      }
+    } catch {
+      /* ignore non-VOE json blobs */
+    }
+  }
+  return Array.from(new Set(out));
+}
+
+/**
+ * OpenSSL EVP_BytesToKey (MD5, 1 iter) + AES-256-CBC decryptor.
+ * Decodes CryptoJS JSON cipher payloads (`{ct, iv, s}`, e.g. HotStream bePlayer)
+ * AND standard OpenSSL "Salted__" base64 blobs.
+ */
+export function decodeCryptoJsOpenSsl(payload: string, passphrase: string): string | null {
+  if (!payload || !passphrase) return null;
+  try {
+    const passBuf = Buffer.from(passphrase, "utf8");
+    const evpKey = (salt: Buffer, keyLen = 32, ivLen = 16) => {
+      let d = Buffer.alloc(0);
+      let prev = Buffer.alloc(0);
+      while (d.length < keyLen + ivLen) {
+        prev = crypto.createHash("md5").update(Buffer.concat([prev, passBuf, salt])).digest();
+        d = Buffer.concat([d, prev]);
+      }
+      return { key: d.subarray(0, keyLen), iv: d.subarray(keyLen, keyLen + ivLen) };
+    };
+
+    const trimmed = payload.trim();
+    if (trimmed.startsWith("{")) {
+      const obj = JSON.parse(trimmed) as { ct?: string; iv?: string; s?: string };
+      if (!obj.ct) return null;
+      const salt = obj.s ? Buffer.from(obj.s, "hex") : Buffer.alloc(0);
+      const { key, iv: derivedIv } = evpKey(salt);
+      const iv = obj.iv ? Buffer.from(obj.iv, "hex") : derivedIv;
+      const dec = crypto.createDecipheriv("aes-256-cbc", key, iv);
+      return Buffer.concat([dec.update(Buffer.from(obj.ct, "base64")), dec.final()]).toString("utf8");
+    }
+
+    const raw = Buffer.from(trimmed, "base64");
+    if (raw.length > 16 && raw.subarray(0, 8).toString("ascii") === "Salted__") {
+      const salt = raw.subarray(8, 16);
+      const { key, iv } = evpKey(salt);
+      const dec = crypto.createDecipheriv("aes-256-cbc", key, iv);
+      return Buffer.concat([dec.update(raw.subarray(16)), dec.final()]).toString("utf8");
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Decodes SetPlay / FastPlay XOR obfuscation (`SPG.cerceve("b2", cipherB64, keyB64)`).
+ */
+export function decodeSpgCerceveUrls(html: string): string[] {
+  const out: string[] = [];
+  if (!html) return out;
+  const rx = /SPG\.cerceve\(\s*["'][^"']+["']\s*,\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(html))) {
+    try {
+      const c = Buffer.from(m[1].replace(/\\\//g, "/"), "base64");
+      const k = Buffer.from(m[2].replace(/\\\//g, "/"), "base64");
+      if (!c.length || !k.length) continue;
+      let dec = "";
+      for (let i = 0; i < c.length; i++) dec += String.fromCharCode(c[i] ^ k[i % k.length]);
+      for (const part of dec.split("|")) {
+        if (/^https?:\/\//i.test(part.trim())) out.push(part.trim());
+      }
+    } catch {}
+  }
+  return Array.from(new Set(out));
+}
+
+/**
+ * Computes FastPlay / SetPlay `X-Sp` anti-hotlink proof header from `window.SPG_A`.
+ */
+export function computeSpgXSpHeader(sp: string, spT: number): string {
+  const r = Math.floor(2176782336 * Math.random()).toString(36);
+  const inp = `${sp}|${spT}|${r}`;
+  let h = 2166136261;
+  for (let i = 0; i < inp.length; i++) {
+    h ^= inp.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return `${spT}.${r}.${h.toString(16)}`;
+}
+
+/**
+ * Ported from VyseTV (assets/plugins/helpers.js):
+ * Normalizes and scores candidate titles against target movie/series names.
+ */
+export function normMediaTitle(s: string): string {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/['’"`]/g, "")
+    .replace(/[^a-z0-9ğüşıöç]+/gi, " ")
+    .trim();
+}
+
+export function titleScore(queryTitle: string, candidateTitle: string, year?: number | null): number {
+  const q = normMediaTitle(queryTitle);
+  const c = normMediaTitle(candidateTitle);
+  if (!q || !c) return 0;
+  if (q === c) return year && candidateTitle.includes(String(year)) ? 105 : 100;
+  const qWords = new Set(q.split(/\s+/).filter(Boolean));
+  const cWords = new Set(c.split(/\s+/).filter(Boolean));
+  if (!qWords.size || !cWords.size) return 0;
+  let inter = 0;
+  for (const w of qWords) if (cWords.has(w)) inter++;
+  const overlap = inter / Math.max(qWords.size, cWords.size);
+  let score = Math.round(overlap * 85);
+  if (c.includes(q)) score += 10;
+  if (year && candidateTitle.includes(String(year))) score += 10;
+  return Math.min(100, score);
+}
+
+/** Deep scan: raw regex + Dean Edwards unpacker + VOE decoder + SPG XOR + unescaped text + player config keys + base64 payloads. */
 export function deepExtract(text: string, base?: string): string[] {
   const found = new Set<string>();
   const add = (u: string) => {
@@ -286,27 +473,48 @@ export function deepExtract(text: string, base?: string): string[] {
     }
   };
 
-  const un = unescapeUrls(text);
-  for (const t of [text, un]) extractStreamUrls(t).forEach(add);
+  const expanded = text.includes("eval(function(p,a,c,k,e,") ? unpackJs(text) : text;
+  const un = unescapeUrls(expanded);
+  for (const t of [expanded, un]) extractStreamUrls(t).forEach(add);
+
+  // Extract relative or absolute FastPlay manifests: stream: "/manifests/.../master.txt?verify=..."
+  if (base) {
+    const fpMatch = un.match(/stream\s*:\s*["']([^"']*\/manifests\/[^"']+)["']/i);
+    if (fpMatch?.[1]) add(fpMatch[1]);
+  }
+
+  for (const voe of decodeVoeStream(expanded)) add(voe);
+  for (const spg of decodeSpgCerceveUrls(un)) add(spg);
 
   let m: RegExpExecArray | null;
   const cfg = new RegExp(CONFIG_URL_RE.source, "gi");
   while ((m = cfg.exec(un))) {
     const v = m[1];
-    if (/\.(m3u8|mp4|ts|mpd|mkv|mp3)(\?|$)/i.test(v)) add(v);
+    if (/\.(m3u8|mp4|ts|mpd|mkv|mp3)(\?|$)/i.test(v) || /\/(?:manifests\/[^?\s]+\/master\.txt|list\/[a-zA-Z0-9_-]{8,})/i.test(v)) {
+      add(v);
+    }
   }
 
   const b64 = new RegExp(B64_RE.source, "g");
   let b: RegExpExecArray | null;
   let decodes = 0;
-  while ((b = b64.exec(text)) && decodes < 40) {
+  while ((b = b64.exec(expanded)) && decodes < 40) {
     decodes++;
     try {
       const dec = atob(b[1]);
-      if (/\.(m3u8|mp4|mpd)/i.test(dec)) extractStreamUrls(unescapeUrls(dec)).forEach(add);
+      if (/\.(m3u8|mp4|mpd)|^https?:\/\//i.test(dec)) extractStreamUrls(unescapeUrls(dec)).forEach(add);
     } catch {
       /* not base64 */
     }
+  }
+
+  // VyseTV Base64 aHR0c... prefix scanner for plain/embedded links
+  const ahr0c = expanded.match(/aHR0c[A-Za-z0-9+/=_-]{12,}/g) || [];
+  for (const tok of ahr0c.slice(0, 20)) {
+    try {
+      const dec = Buffer.from(tok.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+      if (/^https?:\/\//i.test(dec) && /\.(m3u8|mp4|mpd|m3u|ts)|\/list\//i.test(dec)) add(dec);
+    } catch {}
   }
 
   return Array.from(found);

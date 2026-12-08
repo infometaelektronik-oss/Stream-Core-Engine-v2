@@ -1,10 +1,184 @@
-// Smart fetch: identity rotation + direct->proxy->Playwright escalation + domain cooldown + per-URL telemetry.
+// Smart fetch: identity rotation + direct->DoH->proxy->Playwright escalation + domain cooldown + per-URL telemetry.
 import fs from "node:fs";
-import { rawFetch, randomProfile, type FetchResult } from "./user-agents";
+import http from "node:http";
+import https from "node:https";
+import zlib from "node:zlib";
+import { rawFetch, randomProfile, profileHeaders, type FetchResult } from "./user-agents";
 import { applyProxy, loadProxies, pickProxy, reportProxy } from "./proxy.server";
 import { captchaConfigured, detectChallenge, solveChallenge } from "./captcha.server";
 import { extractDomainHost, isDomainCooledDown, recordDomainOutcome } from "@/lib/db";
-import { getPlaywrightCookiesForUrl } from "./cookie-vault.server";
+import { getPlaywrightCookiesForUrl, getCookieHeaderForUrl } from "./cookie-vault.server";
+
+// Ported from VyseTV net.dart: DNS-over-HTTPS (Cloudflare + Google) resolver for ISP/DNS-blocked domains
+const dohCache = new Map<string, { ip: string | null; expiresAt: number }>();
+
+function isValidPublicIp(ip: string): boolean {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return false;
+  if (ip === "0.0.0.0" || ip.startsWith("127.") || ip.startsWith("10.") || ip.startsWith("169.254.")) return false;
+  if (ip.startsWith("192.168.")) return false;
+  return true;
+}
+
+export async function resolveDomainViaDoH(hostname: string): Promise<string | null> {
+  const cleanHost = (hostname || "").trim().toLowerCase();
+  if (!cleanHost || cleanHost === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(cleanHost)) {
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(cleanHost) ? cleanHost : null;
+  }
+  const cached = dohCache.get(cleanHost);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.ip;
+  }
+
+  const queryOne = async (endpoint: string): Promise<string | null> => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2800);
+    try {
+      const res = await fetch(endpoint, {
+        headers: { Accept: "application/dns-json" },
+        signal: ctrl.signal,
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as { Answer?: Array<{ type?: number; data?: string }> };
+      const answers = Array.isArray(json?.Answer) ? json.Answer : [];
+      for (const a of answers) {
+        if (a?.type === 1 && typeof a.data === "string" && isValidPublicIp(a.data.trim())) {
+          return a.data.trim();
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const ip =
+    (await queryOne(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(cleanHost)}&type=A`)) ||
+    (await queryOne(`https://dns.google/resolve?name=${encodeURIComponent(cleanHost)}&type=A`));
+
+  dohCache.set(cleanHost, { ip, expiresAt: Date.now() + (ip ? 30 * 60 * 1000 : 2 * 60 * 1000) });
+  return ip;
+}
+
+export async function fetchViaDoH(
+  targetUrl: string,
+  opts: {
+    method?: "GET" | "HEAD";
+    timeoutMs?: number;
+    referer?: string;
+    kind?: "document" | "media" | "api";
+    extraHeaders?: Record<string, string>;
+    redirectDepth?: number;
+  } = {}
+): Promise<FetchResult> {
+  const started = Date.now();
+  const profile = randomProfile();
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    return { status: 0, text: null, headers: null, ms: 0, profile: "doh", viaProxy: null, blocked: false, errorKind: "network" };
+  }
+  const ip = await resolveDomainViaDoH(parsed.hostname);
+  if (!ip) {
+    return { status: 0, text: null, headers: null, ms: Date.now() - started, profile: "doh", viaProxy: null, blocked: false, errorKind: "network" };
+  }
+
+  const reqHeaders: Record<string, string> = {
+    ...profileHeaders(profile, { referer: opts.referer, kind: opts.kind }),
+    ...(opts.extraHeaders ?? {}),
+    Host: parsed.host,
+  };
+  if (!reqHeaders.Cookie && !reqHeaders.cookie) {
+    const ck = getCookieHeaderForUrl(targetUrl);
+    if (ck) reqHeaders.Cookie = ck;
+  }
+
+  return new Promise<FetchResult>((resolve) => {
+    const isHttps = parsed.protocol === "https:";
+    const mod = isHttps ? https : http;
+    const req = mod.request(
+      {
+        host: ip,
+        port: parsed.port ? Number(parsed.port) : isHttps ? 443 : 80,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: opts.method ?? "GET",
+        headers: reqHeaders,
+        servername: isHttps ? parsed.hostname : undefined,
+        timeout: opts.timeoutMs ?? 8000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        const loc = res.headers.location;
+        if (loc && [301, 302, 303, 307, 308].includes(status) && (opts.redirectDepth ?? 0) < 4) {
+          res.resume();
+          try {
+            const nextUrl = new URL(loc, targetUrl).toString();
+            void fetchViaDoH(nextUrl, { ...opts, redirectDepth: (opts.redirectDepth ?? 0) + 1 }).then(resolve);
+            return;
+          } catch {}
+        }
+
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (c: Buffer) => {
+          if (total < 4 * 1024 * 1024) {
+            chunks.push(c);
+            total += c.length;
+          }
+        });
+        res.on("end", () => {
+          let buf = Buffer.concat(chunks);
+          const enc = String(res.headers["content-encoding"] || "").toLowerCase();
+          try {
+            if (enc.includes("gzip")) buf = zlib.gunzipSync(buf);
+            else if (enc.includes("deflate")) buf = zlib.inflateSync(buf);
+            else if (enc.includes("br")) buf = zlib.brotliDecompressSync(buf);
+          } catch {}
+          const text = opts.method === "HEAD" ? null : buf.toString("utf8");
+          const hdrs = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === "string") hdrs.set(k, v);
+            else if (Array.isArray(v)) hdrs.set(k, v.join(", "));
+          }
+          const blocked =
+            status === 403 ||
+            status === 429 ||
+            status === 503 ||
+            (!!text && text.length < 30000 && /(cf-chl|just a moment|attention required|ddos-guard)/i.test(text));
+          resolve({
+            status,
+            text,
+            headers: hdrs,
+            finalUrl: targetUrl,
+            ms: Date.now() - started,
+            profile: `doh:${profile.id}`,
+            viaProxy: `DoH:${ip}`,
+            blocked,
+            errorKind: status >= 200 && status < 400 && !blocked ? "ok" : blocked ? "ban" : "http",
+          });
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("timeout"));
+    });
+    req.on("error", () => {
+      resolve({
+        status: 0,
+        text: null,
+        headers: null,
+        ms: Date.now() - started,
+        profile: "doh",
+        viaProxy: `DoH:${ip}`,
+        blocked: false,
+        errorKind: "network",
+      });
+    });
+    req.end();
+  });
+}
 
 export type SmartOptions = {
   timeoutMs?: number;
@@ -164,6 +338,7 @@ async function playwrightFetchHtml(url: string, timeoutMs = 13000): Promise<Fetc
           status: blocked ? status || 403 : status || 200,
           text: blocked ? null : html,
           headers: null,
+          finalUrl: page.url() || url,
           ms: Date.now() - started,
           profile: "playwright-chromium",
           viaProxy: null,
@@ -236,12 +411,27 @@ export async function smartFetch(url: string, opts: SmartOptions = {}): Promise<
     if (proxy) usedProxies.push(proxy.id);
 
     const profile = randomProfile(i === attempts - 1 && opts.kind === "media" ? "player" : undefined);
-    const res = await rawFetch(url, {
+    let res = await rawFetch(url, {
       ...opts,
       profile,
       fetchUrl: proxy ? applyProxy(proxy, url, opts.country) : undefined,
       viaProxy: proxy?.label ?? null,
     });
+
+    // If direct fetch failed on DNS/network (status 0, errorKind network), retry via DoH (VyseTV pattern)
+    if (!proxy && res.status === 0 && res.errorKind === "network") {
+      const dohRes = await fetchViaDoH(url, {
+        method: opts.method,
+        timeoutMs: opts.timeoutMs,
+        referer: opts.referer,
+        kind: opts.kind,
+        extraHeaders: opts.extraHeaders,
+      });
+      if (dohRes.status > 0) {
+        res = dohRes;
+      }
+    }
+
     totalUrlMs += res.ms;
     last = res;
 

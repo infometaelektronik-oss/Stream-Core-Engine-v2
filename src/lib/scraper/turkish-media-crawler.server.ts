@@ -7,6 +7,7 @@ import {
   scheduleJobRetryOrDead,
   normalizeFailoverGroup,
   extractVodMetadata,
+  listPoolSites,
 } from "../db";
 import { smartFetch, pooled, withPlaywrightSlot } from "./fetch.server";
 import { notify } from "./webhooks.server";
@@ -15,6 +16,10 @@ import {
   deepExtract,
   cleanTitle,
   isShortOrTrailer,
+  decodeCryptoJsOpenSsl,
+  decodeSpgCerceveUrls,
+  computeSpgXSpHeader,
+  unpackJs,
 } from "./regex.server";
 import {
   selectBestFullHdStream,
@@ -216,6 +221,391 @@ function isNavOrNonMediaHref(fullUrl: string, listingUrl: string): boolean {
   }
 }
 
+export interface StaticPlayerExtractionResult {
+  streams: string[];
+  extraHeadersByUrl: Record<string, Record<string, string>>;
+  debugNotes: string[];
+}
+
+function unescapeHtmlEntities(raw: string): string {
+  return String(raw || "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\\"/g, '"')
+    .replace(/\\\//g, "/")
+    .replace(/\\u002[fF]/g, "/");
+}
+
+/**
+ * Pure HTTP (Non-Playwright) Deep Player Extractor:
+ * Resolves WordPress admin-ajax.php player endpoints (HDFilmCehennemi SetPlay/FastPlay),
+ * XOR-obfuscated SPG.cerceve frames, FastPlay SPG_A X-Sp proofs,
+ * HotStream OpenSSL AES bePlayer configs, and unpacked generic iframe players.
+ */
+export async function extractStaticPlayerStreams(
+  html: string,
+  pageUrl: string
+): Promise<StaticPlayerExtractionResult> {
+  const streamsSet = new Set<string>();
+  const extraHeadersByUrl: Record<string, Record<string, string>> = {};
+  const debugNotes: string[] = [];
+
+  if (!html) {
+    return { streams: [], extraHeadersByUrl, debugNotes };
+  }
+
+  const unescaped = unescapeHtmlEntities(html);
+  const unpacked = unpackJs(unescaped);
+  for (const s of deepExtract(unpacked, pageUrl)) {
+    streamsSet.add(s);
+  }
+
+  const embedQueue: Array<{ url: string; referer: string; depth: number }> = [];
+  const seenEmbeds = new Set<string>();
+  const pushEmbed = (rawUrl: string, referer: string, depth: number) => {
+    try {
+      const abs = new URL(rawUrl, referer).toString();
+      if (/youtube\.com|youtu\.be|google|doubleclick|yandex|facebook|recaptcha/i.test(abs)) return;
+      if (seenEmbeds.has(abs) || seenEmbeds.size >= 14) return;
+      seenEmbeds.add(abs);
+      embedQueue.push({ url: abs, referer, depth });
+    } catch {}
+  };
+
+  // 1. WordPress HDFilmCehennemi / videoAjax POST handler (action=get_video_url)
+  const ajaxObjMatch =
+    unpacked.match(/window\.videoAjax\s*=\s*\{([^}]*)\}/i) ||
+    unpacked.match(/var\s+videoAjax\s*=\s*\{([^}]*)\}/i);
+  if (ajaxObjMatch) {
+    const bodySnippet = ajaxObjMatch[1];
+    const ajaxUrlRaw = bodySnippet.match(/ajaxurl\s*:\s*["']([^"']+)["']/i)?.[1];
+    const nonce = bodySnippet.match(/nonce\s*:\s*["']([^"']+)["']/i)?.[1];
+    if (ajaxUrlRaw && nonce) {
+      let ajaxEndpoint = ajaxUrlRaw;
+      try {
+        ajaxEndpoint = new URL(ajaxUrlRaw, pageUrl).toString();
+      } catch {}
+
+      const playerPairs: Array<{ postId: string; playerName: string; partKey: string }> = [];
+      const tagMatches = Array.from(unpacked.matchAll(/<(?:a|button|li|div)\b[^>]*data-post-id=["'](\d+)["'][^>]*>/gi));
+      for (const tm of tagMatches) {
+        const tag = tm[0];
+        const postId = tm[1];
+        const playerName = tag.match(/data-player-name=["']([^"']+)["']/i)?.[1] || "SetPlay";
+        const partKey = tag.match(/data-part-key=["']([^"']*)["']/i)?.[1] || "";
+        if (!playerPairs.some((p) => p.postId === postId && p.playerName === playerName && p.partKey === partKey)) {
+          playerPairs.push({ postId, playerName, partKey });
+        }
+      }
+      // Prioritize SetPlay / FastPlay / VidMoly / HotStream first
+      playerPairs.sort((a, b) => {
+        const rank = (n: string) => (/setplay|fastplay/i.test(n) ? 0 : /hotstream|vidmoly/i.test(n) ? 1 : 2);
+        return rank(a.playerName) - rank(b.playerName);
+      });
+
+      const pageOrigin = (() => {
+        try {
+          return new URL(pageUrl).origin;
+        } catch {
+          return pageUrl;
+        }
+      })();
+
+      for (const pair of playerPairs.slice(0, 5)) {
+        try {
+          const formBody = new URLSearchParams({
+            action: "get_video_url",
+            nonce,
+            post_id: pair.postId,
+            player_name: pair.playerName,
+            part_key: pair.partKey,
+          }).toString();
+
+          const ajaxRes = await fetch(ajaxEndpoint, {
+            method: "POST",
+            signal: AbortSignal.timeout(7000),
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Linux; Android 11; TV-Bro/1.0; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+              Accept: "application/json, text/javascript, */*; q=0.01",
+              "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+              "X-Requested-With": "XMLHttpRequest",
+              Referer: pageUrl,
+              Origin: pageOrigin,
+            },
+            body: formBody,
+          });
+          if (ajaxRes.ok) {
+            const jsonText = await ajaxRes.text();
+            try {
+              const parsed = JSON.parse(jsonText) as { success?: boolean; data?: { url?: string; html?: string } };
+              if (parsed?.success && parsed.data?.url) {
+                debugNotes.push(`WP-AJAX(${pair.playerName}) -> ${parsed.data.url}`);
+                pushEmbed(parsed.data.url, pageUrl, 0);
+              } else if (parsed?.data?.html) {
+                for (const ifr of extractIframes(unescapeHtmlEntities(parsed.data.html), pageUrl)) {
+                  pushEmbed(ifr, pageUrl, 0);
+                }
+                for (const s of deepExtract(unescapeHtmlEntities(parsed.data.html), pageUrl)) {
+                  streamsSet.add(s);
+                }
+              }
+            } catch {
+              for (const s of deepExtract(unescapeHtmlEntities(jsonText), pageUrl)) {
+                streamsSet.add(s);
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  // 2. Collect explicit iframes, /player/oynat/, data-src/data-video & known embed URLs
+  for (const ifr of extractIframes(unescaped, pageUrl)) {
+    pushEmbed(ifr, pageUrl, 0);
+  }
+  const attrEmbeds = unpacked.matchAll(/(?:data-src|data-litespeed-src|data-video|data-player|data-iframe)=["']([^"']+)["']/gi);
+  for (const m of attrEmbeds) {
+    const val = m[1];
+    if (val && (/https?:\/\//i.test(val) || val.startsWith("/")) && !/\.(jpg|jpeg|png|webp|gif|svg|css|js)(\?|$)/i.test(val)) {
+      pushEmbed(val, pageUrl, 0);
+    }
+  }
+  const oynatMatches = unpacked.match(/\/player\/oynat\/[a-zA-Z0-9_-]+/gi) || [];
+  for (const m of oynatMatches) {
+    pushEmbed(m, pageUrl, 0);
+  }
+  const directEmbedMatches =
+    unpacked.match(/https?:\/\/[^\s"'<>\\]+(?:setplay\.|fastplay\.|hotstream\.club\/embed|vidmoly\.)[^\s"'<>\\]*/gi) || [];
+  for (const m of directEmbedMatches) {
+    pushEmbed(m, pageUrl, 0);
+  }
+
+  // 3. Traverse embed hops via HTTP & crack SPG.cerceve / FastPlay / HotStream AES / packed JS
+  while (embedQueue.length > 0) {
+    const item = embedQueue.shift()!;
+    try {
+      const pRes = await smartFetch(item.url, {
+        referer: item.referer,
+        kind: "document",
+        country: "TR",
+        attempts: 1,
+        timeoutMs: 8000,
+        extraHeaders: {
+          "User-Agent": "Mozilla/5.0 (Linux; Android 11; TV-Bro/1.0; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        },
+      });
+      if (!pRes.text) continue;
+
+      const rawBody = unescapeHtmlEntities(pRes.text);
+      const bodyUnpacked = unpackJs(rawBody);
+      const effectiveUrl = pRes.finalUrl || item.url;
+
+      // 3a. SetPlay SPG.cerceve XOR decode -> enqueue FastPlay URLs
+      const spgUrls = decodeSpgCerceveUrls(bodyUnpacked);
+      for (const u of spgUrls) {
+        if (/fastplay\.|setplay\.|hotstream\./i.test(u) || !/\.(m3u8|mp4|mpd|txt)(\?|$)/i.test(u)) {
+          debugNotes.push(`SPG.cerceve -> ${u}`);
+          if (item.depth < 3) pushEmbed(u, effectiveUrl, item.depth + 1);
+        } else {
+          streamsSet.add(u);
+        }
+      }
+
+      // 3b. FastPlay window.FSP + window.SPG_A (`X-Sp` anti-hotlink proof)
+      if (/fastplay\.|window\.FSP\s*=|\/manifests\/[^"'\s]+\/master\.txt/i.test(bodyUnpacked)) {
+        const fpStreamMatch = bodyUnpacked.match(/stream\s*:\s*["']([^"']*\/manifests\/[^"']+)["']/i);
+        const spMatch = bodyUnpacked.match(/sp\s*:\s*["']([^"']+)["']/i);
+        const spTMatch = bodyUnpacked.match(/spT\s*:\s*(\d{6,})/i);
+        if (fpStreamMatch?.[1]) {
+          try {
+            const absMaster = new URL(fpStreamMatch[1], effectiveUrl).toString();
+            const fpOrigin = new URL(effectiveUrl).origin;
+            const hdrs: Record<string, string> = {
+              Referer: `${fpOrigin}/`,
+              Origin: fpOrigin,
+            };
+            if (spMatch?.[1] && spTMatch?.[1]) {
+              hdrs["X-Sp"] = computeSpgXSpHeader(spMatch[1], Number(spTMatch[1]));
+            }
+            streamsSet.add(absMaster);
+            extraHeadersByUrl[absMaster] = hdrs;
+            debugNotes.push(`FastPlay master -> ${absMaster}`);
+          } catch {}
+        }
+      }
+
+      // 3c. HotStream (#be-player-config data-config OpenSSL CryptoJS AES)
+      // Must match against raw pRes.text BEFORE unescapeHtmlEntities converts &quot; -> " inside data-config="..."
+      if (pRes.text.includes("be-player-config") || effectiveUrl.includes("hotstream.club")) {
+        const cfgMatch =
+          pRes.text.match(/id=["']be-player-config["'][^>]*data-config=["']([^"']+)["']/i) ||
+          pRes.text.match(/data-config=["']([^"']*videoId[^"']+)["']/i);
+        if (cfgMatch?.[1]) {
+          try {
+            const cfgJson = JSON.parse(unescapeHtmlEntities(cfgMatch[1])) as {
+              videoId?: string;
+              settings?: string | Record<string, unknown>;
+            };
+            if (cfgJson.videoId && cfgJson.settings) {
+              const settingsStr =
+                typeof cfgJson.settings === "string" ? cfgJson.settings : JSON.stringify(cfgJson.settings);
+              const decStr = decodeCryptoJsOpenSsl(settingsStr, cfgJson.videoId);
+              if (decStr) {
+                const decObj = JSON.parse(decStr) as {
+                  video_location?: string;
+                  videoSource?: string;
+                  hls?: string;
+                  file?: string;
+                };
+                const rawLoc = decObj.video_location || decObj.videoSource || decObj.hls || decObj.file;
+                const loc = rawLoc ? rawLoc.replace(/\\\//g, "/") : "";
+                if (loc && /^https?:\/\//i.test(loc)) {
+                  streamsSet.add(loc);
+                  extraHeadersByUrl[loc] = {
+                    Referer: "https://hotstream.club/",
+                    Origin: "https://hotstream.club",
+                  };
+                  debugNotes.push(`HotStream AES -> ${loc}`);
+                }
+              }
+            }
+          } catch {}
+        }
+      }
+
+      // 3d. Generic deep extraction inside embed HTML
+      for (const s of deepExtract(bodyUnpacked, effectiveUrl)) {
+        streamsSet.add(s);
+      }
+
+      // Follow 1 nested iframe hop if nothing extracted yet
+      if (item.depth < 2 && streamsSet.size === 0) {
+        for (const subIfr of extractIframes(bodyUnpacked, effectiveUrl)) {
+          pushEmbed(subIfr, effectiveUrl, item.depth + 1);
+        }
+      }
+    } catch {}
+  }
+
+  return {
+    streams: Array.from(streamsSet),
+    extraHeadersByUrl,
+    debugNotes,
+  };
+}
+
+/**
+ * Cleans up polluted /wp-json/oembed crawl jobs and re-queues previously empty
+ * 'done' movie detail pages so upgraded HTTP+CDP extractors can populate real movies.
+ */
+export function reconcileMovieCrawlQueue(): { cleanedOembed: number; requeuedMovies: number } {
+  const db = getRawDb();
+  const nowIso = new Date().toISOString();
+  let cleanedOembed = 0;
+  let requeuedMovies = 0;
+
+  try {
+    const oembedRes = db
+      .prepare(
+        `UPDATE crawl_jobs
+         SET status = 'skipped',
+             error = 'WP JSON / statik dosya navigasyon bağlantısı temizlendi',
+             locked_at = NULL,
+             finished_at = ?
+         WHERE status IN ('queued', 'running')
+           AND (
+             url LIKE '%/wp-json/%'
+             OR url LIKE '%oembed%'
+             OR url LIKE '%/wp-content/%'
+             OR url LIKE '%/feed/%'
+             OR url LIKE '%/hesabim/%'
+             OR url LIKE '%.woff%'
+             OR url LIKE '%.webp%'
+           )`
+      )
+      .run(nowIso);
+    cleanedOembed = Number(oembedRes.changes || 0);
+
+    const candidateRows = db
+      .prepare(
+        `SELECT cj.id, cj.url
+         FROM crawl_jobs cj
+         WHERE cj.status = 'done'
+           AND cj.attempts < 3
+           AND (
+             (cj.url LIKE '%hdfilmcehennemi.land/film/%' AND cj.url != 'https://www.hdfilmcehennemi.land/film/')
+             OR cj.url LIKE '%hdonlineizle.com/filmlerss/%'
+             OR (cj.url LIKE '%infilmizle.com/%' AND length(cj.url) > 28)
+             OR cj.url LIKE '%fullhdfilmizlesene.%/%'
+             OR cj.url LIKE '%filmmakinesi.%/%'
+           )
+           AND cj.url NOT LIKE '%/wp-json/%'
+           AND cj.url NOT LIKE '%oembed%'
+           AND cj.url NOT LIKE '%/wp-content/%'
+           AND cj.url NOT LIKE '%/feed/%'
+           AND cj.url NOT LIKE '%/hesabim/%'
+           AND cj.url NOT LIKE '%/yil/%'
+           AND cj.url NOT LIKE '%/tur/%'
+           AND cj.url NOT LIKE '%/kategori/%'
+           AND NOT EXISTS (
+             SELECT 1 FROM crawl_jobs act
+             WHERE act.url = cj.url AND act.status IN ('queued', 'running')
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM autonomous_streams a
+             WHERE a.source_website = cj.url AND a.status = 'active'
+           )
+         ORDER BY cj.created_at DESC
+         LIMIT 250`
+      )
+      .all() as Array<{ id: string; url: string }>;
+
+    const requeueStmt = db.prepare(
+      `UPDATE crawl_jobs
+       SET status = 'queued',
+           locked_at = NULL,
+           next_retry_at = NULL,
+           finished_at = NULL,
+           error = NULL
+       WHERE id = ?`
+    );
+    const markDupStmt = db.prepare(
+      `UPDATE crawl_jobs
+       SET status = 'skipped',
+           error = 'Yinelenen film işi birleştirildi',
+           finished_at = COALESCE(finished_at, ?)
+       WHERE id = ?`
+    );
+
+    const seenUrls = new Set<string>();
+    withTransaction(db, () => {
+      for (const row of candidateRows) {
+        if (requeuedMovies >= 120) break;
+        const normUrl = row.url.trim();
+        if (seenUrls.has(normUrl)) {
+          try {
+            markDupStmt.run(nowIso, row.id);
+          } catch {}
+          continue;
+        }
+        seenUrls.add(normUrl);
+        try {
+          const info = requeueStmt.run(row.id);
+          requeuedMovies += Number(info.changes || 0);
+        } catch {
+          // Ignore rare unique index races on active URL
+        }
+      }
+    });
+  } catch {}
+
+  return { cleanedOembed, requeuedMovies };
+}
+
 export async function runTurkishMediaCrawler(
   maxPages = 3,
   opts: { skipAutoWorker?: boolean } = {}
@@ -225,7 +615,63 @@ export async function runTurkishMediaCrawler(
   let itemsDiscovered = 0;
   let streamsAdded = 0;
 
+  const reconciled = reconcileMovieCrawlQueue();
+  if (reconciled.cleanedOembed > 0 || reconciled.requeuedMovies > 0) {
+    logs.push(
+      `Film Kuyruk Onarımı: ${reconciled.cleanedOembed} oEmbed/wp-json bağlantısı temizlendi, ${reconciled.requeuedMovies} film sayfası yeniden kuyruğa alındı.`
+    );
+  }
+
   const targets: CrawlTarget[] = [
+    {
+      url: "https://www.hdfilmcehennemi.land/film/",
+      altUrls: [
+        "https://www.hdfilmcehennemi.land/yerli-film-izle-3/",
+        "https://www.hdfilmcehennemi.land/turkce-dublaj-filmler-izle-1/",
+      ],
+      type: "movie",
+      category: "Sinema",
+      platform: "FilmCehennemi",
+      requiresJs: true,
+    },
+    {
+      url: "https://hdonlineizle.com/",
+      altUrls: ["https://infilmizle.com/", "https://hdonlineizle.com/page/2/"],
+      type: "movie",
+      category: "Sinema",
+      platform: "HDOnlineİzle",
+    },
+    {
+      url: "https://puhutv.com/turk-filmleri",
+      type: "movie",
+      category: "Sinema",
+      platform: "PuhuTV Film",
+    },
+    {
+      url: "https://tvplus.com.tr/film-izle",
+      type: "movie",
+      category: "Sinema",
+      platform: "Turkcell TV+ Film",
+    },
+    {
+      url: "https://www.fullhdfilmizlesene.now/",
+      altUrls: [
+        "https://www.fullhdfilmizlesene.now/en-cok-izlenen-filmler",
+        "https://www.fullhdfilmizlesene.now/trend-filmler",
+      ],
+      type: "movie",
+      category: "Sinema",
+      platform: "FullHDFilmizlesene",
+      requiresJs: true,
+    },
+    {
+      url: "https://filmmakinesi.to/filmler-fmuyqb/",
+      altUrls: ["https://filmmakinesi.pw/filmler/", "https://filmmakinesi.to/filmler-fmuyqb/page/2/"],
+      type: "movie",
+      category: "Sinema",
+      platform: "FilmMakinesi",
+      requiresJs: true,
+    },
     {
       url: "https://www.trdiziizle.tv/",
       altUrls: ["https://www.trdiziizle.tv/tum-bolumler/", "https://www.trdiziizle.tv/diziler/"],
@@ -243,7 +689,6 @@ export async function runTurkishMediaCrawler(
     },
     {
       url: "https://tvplus.com.tr/dizi-izle",
-      altUrls: ["https://tvplus.com.tr/film-izle"],
       type: "series",
       category: "Dizi",
       platform: "Turkcell TV+",
@@ -255,32 +700,6 @@ export async function runTurkishMediaCrawler(
       type: "series",
       category: "Dizi",
       platform: "PuhuTV",
-      requiresJs: true,
-    },
-    {
-      url: "https://www.fullhdfilmizlesene.now/",
-      altUrls: [
-        "https://www.fullhdfilmizlesene.now/en-cok-izlenen-filmler",
-        "https://www.fullhdfilmizlesene.now/trend-filmler",
-      ],
-      type: "movie",
-      category: "Sinema",
-      platform: "FullHDFilmizlesene",
-      requiresJs: true,
-    },
-    {
-      url: "https://infilmizle.com/",
-      altUrls: ["https://infilmizle.com/page/2/", "https://infilmizle.com/page/3/"],
-      type: "movie",
-      category: "Sinema",
-      platform: "InFilmizle",
-    },
-    {
-      url: "https://filmmakinesi.to/filmler-fmuyqb/",
-      altUrls: ["https://filmmakinesi.pw/filmler/", "https://filmmakinesi.to/filmler-fmuyqb/page/2/"],
-      type: "movie",
-      category: "Sinema",
-      platform: "FilmMakinesi",
       requiresJs: true,
     },
     {
@@ -321,18 +740,8 @@ export async function runTurkishMediaCrawler(
       platform: "NOW",
     },
     {
-      url: "https://www.hdfilmcehennemi.land/film/",
-      altUrls: [
-        "https://www.hdfilmcehennemi.land/yerli-film-izle-3/",
-        "https://www.hdfilmcehennemi.land/turkce-dublaj-filmler-izle-1/",
-      ],
-      type: "movie",
-      category: "Sinema",
-      platform: "FilmCehennemi",
-      requiresJs: true,
-    },
-    {
-      url: "https://dizipal1595.com/",
+      url: "https://dizipal1601.com/",
+      altUrls: ["https://dizipal1595.com/"],
       type: "series",
       category: "Dizi",
       platform: "DiziPal",
@@ -359,6 +768,38 @@ export async function runTurkishMediaCrawler(
       drmProtected: true,
     },
   ];
+
+  // Merge user-configured active pool_sites portals into the discovery targets dynamically
+  try {
+    const customPortals = listPoolSites({ activeOnly: true, kinds: ["portal", "tvbro_target", "auto"] });
+    const existingOrigins = new Set<string>();
+    for (const t of targets) {
+      try {
+        existingOrigins.add(new URL(t.url).hostname.replace(/^www\./, ""));
+      } catch {}
+    }
+    for (const p of customPortals) {
+      if (isBlockedMediaDomainOrUrl(p.url)) continue;
+      try {
+        const host = new URL(p.url).hostname.replace(/^www\./, "");
+        if (existingOrigins.has(host)) continue;
+        existingOrigins.add(host);
+        const lower = `${p.url} ${p.label}`.toLowerCase();
+        const type: CrawlTarget["type"] = /dizi|series|bolum/i.test(lower)
+          ? "series"
+          : /canli|live-tv|canli-tv/i.test(lower)
+          ? "live_tv"
+          : "movie";
+        targets.push({
+          url: p.url,
+          type,
+          category: type === "movie" ? "Sinema" : type === "series" ? "Dizi" : "Canlı TV",
+          platform: p.label || host,
+          requiresJs: true,
+        });
+      } catch {}
+    }
+  } catch {}
 
   logs.push(
     `Adaptif keşif motoru başlatıldı (Öncelik: API/JSON → Sitemap → HTTP+Cheerio/JSON-LD → Playwright yedek; ${targets.length} platform, maks. ${maxPages} sayfa/site)`
@@ -456,16 +897,33 @@ export async function runVodWorker(batchSize?: number): Promise<{
   let streamsFound = 0;
   let errors = 0;
 
-  // Select queued VOD jobs balanced across all portals (round-robin per portal so one site never starves the rest)
+  try {
+    const qMovies = getRawDb()
+      .prepare(
+        `SELECT count(*) as c FROM crawl_jobs
+         WHERE status = 'queued'
+           AND (url LIKE '%/film/%' OR url LIKE '%/filmlerss/%' OR url LIKE '%hdonlineizle%')`
+      )
+      .get() as { c: number } | undefined;
+    if (Number(qMovies?.c || 0) < 12) {
+      const rec = reconcileMovieCrawlQueue();
+      if (rec.requeuedMovies > 0) {
+        logs.push(`Kuyruk Onarımı: ${rec.requeuedMovies} film sayfası yeniden kuyruğa alındı.`);
+      }
+    }
+  } catch {}
+
+  // Select queued VOD jobs balanced across all portals (movie portals first so movies are never starved)
   const portalPatterns = [
-    "%ddizi%",
-    "%trdiziizle%",
+    "%filmcehennemi%",
+    "%hdonlineizle%",
     "%infilmizle%",
     "%fullhdfilmizlesene%",
+    "%filmmakinesi%",
     "%tvplus%",
     "%puhutv%",
-    "%filmmakinesi%",
-    "%filmcehennemi%",
+    "%ddizi%",
+    "%trdiziizle%",
     "%dizipal%",
     "%showtv%",
     "%kanald%",
@@ -473,17 +931,19 @@ export async function runVodWorker(batchSize?: number): Promise<{
     "%trt%",
   ];
   const perPortalQuota = Math.max(1, Math.ceil(effectiveBatch / 6));
-  const pickedMap = new Map<string, { id: string; url: string; referer?: string; depth: number }>();
+  const pickedMap = new Map<string, { id: string; url: string; referer?: string; depth: number; attempts: number }>();
   const nowIso = new Date().toISOString();
 
   withTransaction(getRawDb(), () => {
     const db = getRawDb();
     const perPortalStmt = db.prepare(`
-      SELECT id, url, referer, depth
+      SELECT id, url, referer, depth, attempts
       FROM crawl_jobs
       WHERE status = 'queued'
         AND (next_retry_at IS NULL OR next_retry_at <= ?)
         AND url LIKE ?
+        AND url NOT LIKE '%/wp-json/%'
+        AND url NOT LIKE '%oembed%'
         AND url NOT LIKE '%/account/%'
         AND url NOT LIKE '%izleyici-temsilcisi%'
         AND url NOT LIKE '%/arsiv%'
@@ -494,8 +954,8 @@ export async function runVodWorker(batchSize?: number): Promise<{
         AND url NOT LIKE '%/kategori/%'
       ORDER BY
         CASE
-          WHEN (url LIKE '%/izle/%' OR url LIKE '%-bolum%' OR url LIKE '%/player/%' OR url LIKE '%/film/%') AND url NOT LIKE '%/diziler/%' THEN 0
-          WHEN (url LIKE '%-izle%' OR url LIKE '%-detay%' OR url LIKE '%infilmizle.com/%' OR url LIKE '%filmmakinesi.%') AND url NOT LIKE '%/diziler/%' THEN 1
+          WHEN (url LIKE '%/izle/%' OR url LIKE '%-bolum%' OR url LIKE '%/player/%' OR url LIKE '%/film/%' OR url LIKE '%/filmlerss/%') AND url NOT LIKE '%/diziler/%' THEN 0
+          WHEN (url LIKE '%-izle%' OR url LIKE '%-detay%' OR url LIKE '%infilmizle.com/%' OR url LIKE '%hdonlineizle.com/%' OR url LIKE '%filmmakinesi.%') AND url NOT LIKE '%/diziler/%' THEN 1
           ELSE 2
         END ASC,
         created_at DESC
@@ -504,7 +964,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
 
     for (const pat of portalPatterns) {
       if (pickedMap.size >= effectiveBatch) break;
-      const rows = perPortalStmt.all(nowIso, pat, perPortalQuota) as Array<{ id: string; url: string; referer?: string; depth: number }>;
+      const rows = perPortalStmt.all(nowIso, pat, perPortalQuota) as Array<{ id: string; url: string; referer?: string; depth: number; attempts: number }>;
       for (const r of rows) {
         if (!pickedMap.has(r.id) && pickedMap.size < effectiveBatch) {
           pickedMap.set(r.id, r);
@@ -516,10 +976,12 @@ export async function runVodWorker(batchSize?: number): Promise<{
       const fallbackRows = db
         .prepare(
           `
-        SELECT id, url, referer, depth
+        SELECT id, url, referer, depth, attempts
         FROM crawl_jobs
         WHERE status = 'queued'
           AND (next_retry_at IS NULL OR next_retry_at <= ?)
+          AND url NOT LIKE '%/wp-json/%'
+          AND url NOT LIKE '%oembed%'
           AND url NOT LIKE '%/account/%'
           AND url NOT LIKE '%izleyici-temsilcisi%'
           AND url NOT LIKE '%/arsiv%'
@@ -530,6 +992,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
             OR url LIKE '%-izle%'
             OR url LIKE '%-bolum%'
             OR url LIKE '%-detay%'
+            OR url LIKE '%/filmlerss/%'
             OR url LIKE '%dizi%'
             OR url LIKE '%film%'
             OR url LIKE '%izle%'
@@ -540,6 +1003,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
             OR url LIKE '%tvplus%'
             OR url LIKE '%fullhdfilmizlesene%'
             OR url LIKE '%infilmizle%'
+            OR url LIKE '%hdonlineizle%'
             OR url LIKE '%filmmakinesi%'
             OR url LIKE '%dizipal%'
             OR url LIKE '%kanald%'
@@ -549,15 +1013,15 @@ export async function runVodWorker(batchSize?: number): Promise<{
           )
         ORDER BY
           CASE
-            WHEN (url LIKE '%/izle/%' OR url LIKE '%-bolum%' OR url LIKE '%/player/%' OR url LIKE '%/film/%') AND url NOT LIKE '%/diziler/%' THEN 0
-            WHEN (url LIKE '%-izle%' OR url LIKE '%-detay%' OR url LIKE '%infilmizle.com/%' OR url LIKE '%filmmakinesi.%') AND url NOT LIKE '%/diziler/%' THEN 1
+            WHEN (url LIKE '%/izle/%' OR url LIKE '%-bolum%' OR url LIKE '%/player/%' OR url LIKE '%/film/%' OR url LIKE '%/filmlerss/%') AND url NOT LIKE '%/diziler/%' THEN 0
+            WHEN (url LIKE '%-izle%' OR url LIKE '%-detay%' OR url LIKE '%infilmizle.com/%' OR url LIKE '%hdonlineizle.com/%' OR url LIKE '%filmmakinesi.%') AND url NOT LIKE '%/diziler/%' THEN 1
             ELSE 2
           END ASC,
           created_at DESC
         LIMIT ?
       `
         )
-        .all(nowIso, effectiveBatch * 2) as Array<{ id: string; url: string; referer?: string; depth: number }>;
+        .all(nowIso, effectiveBatch * 2) as Array<{ id: string; url: string; referer?: string; depth: number; attempts: number }>;
       for (const r of fallbackRows) {
         if (!pickedMap.has(r.id) && pickedMap.size < effectiveBatch) {
           pickedMap.set(r.id, r);
@@ -597,6 +1061,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
         attempts: 1,
       });
 
+      const effectiveJobUrl = res.finalUrl || job.url;
       const isBlockedOrEmpty =
         !res.text ||
         res.status >= 400 ||
@@ -604,78 +1069,47 @@ export async function runVodWorker(batchSize?: number): Promise<{
         res.text.includes("Checking your browser");
 
       const htmlText = isBlockedOrEmpty ? "" : (res.text ?? "");
-      const unescapedHtml = htmlText
-        .replace(/&quot;/g, '"')
-        .replace(/&amp;/g, "&")
-        .replace(/\\"/g, '"')
-        .replace(/\\\//g, "/");
-      const streamUrls = htmlText ? deepExtract(unescapedHtml, job.url) : [];
+      const unescapedHtml = unescapeHtmlEntities(htmlText);
+
+      // Pure HTTP human-like multi-hop player extraction (WP-AJAX + SPG + FastPlay + HotStream + packed iframes)
+      const staticExtraction = htmlText
+        ? await extractStaticPlayerStreams(htmlText, effectiveJobUrl)
+        : { streams: [], extraHeadersByUrl: {}, debugNotes: [] };
+      const streamUrls = [...staticExtraction.streams];
+      const extraHeadersByUrl = { ...staticExtraction.extraHeadersByUrl };
 
       // Determine platform & media type
       const isMovie =
-        (job.url.includes("film") ||
-          job.url.includes("movie") ||
-          job.url.includes("filmcehennemi") ||
-          job.url.includes("fullhdfilmizlesene") ||
-          job.url.includes("infilmizle") ||
-          job.url.includes("filmmakinesi")) &&
-        !job.url.includes("dizi") &&
-        !job.url.includes("sezon");
+        (effectiveJobUrl.includes("film") ||
+          effectiveJobUrl.includes("movie") ||
+          effectiveJobUrl.includes("filmcehennemi") ||
+          effectiveJobUrl.includes("fullhdfilmizlesene") ||
+          effectiveJobUrl.includes("infilmizle") ||
+          effectiveJobUrl.includes("hdonlineizle") ||
+          effectiveJobUrl.includes("filmmakinesi")) &&
+        !effectiveJobUrl.includes("dizi") &&
+        !effectiveJobUrl.includes("sezon");
       const mediaType = isMovie ? "movie" : "series";
-      const category = isMovie ? "Sinema" : "Dizi";
       let sourceName = "Yerli VOD";
-      if (job.url.includes("trdiziizle")) sourceName = "TrDiziIzle";
-      else if (job.url.includes("ddizi")) sourceName = "DDizi (Saf HLS)";
-      else if (job.url.includes("puhutv")) sourceName = "PuhuTV";
-      else if (job.url.includes("tvplus")) sourceName = "Turkcell TV+";
-      else if (job.url.includes("fullhdfilmizlesene")) sourceName = "FullHDFilmizlesene";
-      else if (job.url.includes("infilmizle")) sourceName = "InFilmizle";
-      else if (job.url.includes("filmmakinesi")) sourceName = "FilmMakinesi";
-      else if (job.url.includes("dizipal")) sourceName = "DiziPal";
-      else if (job.url.includes("kanald")) sourceName = "Kanal D";
-      else if (job.url.includes("startv")) sourceName = "Star TV";
-      else if (job.url.includes("showtv")) sourceName = "Show TV";
-      else if (job.url.includes("nowtv")) sourceName = "NOW";
-      else if (job.url.includes("trt1") || job.url.includes("trt")) sourceName = "TRT 1";
-      else if (job.url.includes("atv")) sourceName = "ATV";
-      else if (job.url.includes("filmcehennemi")) sourceName = "HD Film Cehennemi";
-
-      // Extract player iframes (DDizi /player/oynat/, DiziPal/HDF embeds, etc.)
-      if (htmlText) {
-        const iframeCandidates = new Set<string>(extractIframes(unescapedHtml, job.url));
-        const oynatMatches = unescapedHtml.match(/\/player\/oynat\/[a-zA-Z0-9_-]+/gi) || [];
-        for (const m of oynatMatches) {
-          try {
-            iframeCandidates.add(new URL(m, job.url).toString());
-          } catch {}
-        }
-
-        for (const iframeUrl of Array.from(iframeCandidates).slice(0, 5)) {
-          if (/youtube\.com|youtu\.be|google|doubleclick|yandex|facebook/i.test(iframeUrl)) {
-            continue;
-          }
-          try {
-            const pRes = await smartFetch(iframeUrl, {
-              referer: job.url,
-              kind: "document",
-              country: "TR",
-              attempts: 1,
-              timeoutMs: 7000,
-            });
-            if (pRes.text) {
-              const extractedFromIframe = deepExtract(pRes.text, iframeUrl);
-              for (const s of extractedFromIframe) {
-                if (!streamUrls.includes(s)) {
-                  streamUrls.unshift(s);
-                }
-              }
-            }
-          } catch {}
-        }
-      }
+      if (effectiveJobUrl.includes("trdiziizle")) sourceName = "TrDiziIzle";
+      else if (effectiveJobUrl.includes("ddizi")) sourceName = "DDizi (Saf HLS)";
+      else if (effectiveJobUrl.includes("puhutv")) sourceName = "PuhuTV";
+      else if (effectiveJobUrl.includes("tvplus")) sourceName = "Turkcell TV+";
+      else if (effectiveJobUrl.includes("fullhdfilmizlesene")) sourceName = "FullHDFilmizlesene";
+      else if (effectiveJobUrl.includes("hdonlineizle")) sourceName = "HDOnlineİzle";
+      else if (effectiveJobUrl.includes("infilmizle")) sourceName = "InFilmizle";
+      else if (effectiveJobUrl.includes("filmmakinesi")) sourceName = "FilmMakinesi";
+      else if (effectiveJobUrl.includes("dizipal")) sourceName = "DiziPal";
+      else if (effectiveJobUrl.includes("kanald")) sourceName = "Kanal D";
+      else if (effectiveJobUrl.includes("startv")) sourceName = "Star TV";
+      else if (effectiveJobUrl.includes("showtv")) sourceName = "Show TV";
+      else if (effectiveJobUrl.includes("nowtv")) sourceName = "NOW";
+      else if (effectiveJobUrl.includes("trt1") || effectiveJobUrl.includes("trt")) sourceName = "TRT 1";
+      else if (effectiveJobUrl.includes("atv")) sourceName = "ATV";
+      else if (effectiveJobUrl.includes("filmcehennemi")) sourceName = "HD Film Cehennemi";
 
       // Extract structured JSON-LD metadata & poster/title when available
-      const ldMedia = htmlText ? parseJsonLdMedia(htmlText, job.url, sourceName, mediaType) : [];
+      const ldMedia = htmlText ? parseJsonLdMedia(htmlText, effectiveJobUrl, sourceName, mediaType) : [];
       const ldFirst = ldMedia[0];
 
       // Extract authentic poster image
@@ -696,13 +1130,14 @@ export async function runVodWorker(batchSize?: number): Promise<{
         ? titleMatch[1].replace(/(\s*[-|]\s*.*$)/, "").trim()
         : "";
       if (!pageTitle || pageTitle.length < 2) {
-        pageTitle = titleFromUrlSlug(job.url);
+        pageTitle = titleFromUrlSlug(effectiveJobUrl);
       }
+      pageTitle = unescapeHtmlEntities(pageTitle).replace(/\s+/g, " ").trim();
 
-      const resolvedMediaType = inferMediaType(pageTitle, job.url, mediaType, ldFirst?.type);
+      const resolvedMediaType = inferMediaType(pageTitle, effectiveJobUrl, mediaType, ldFirst?.type);
       const resolvedCategory = resolvedMediaType === "movie" ? "Sinema" : "Dizi";
 
-      if (!isStrictMovieOrSeriesItem(pageTitle, job.url)) {
+      if (!isStrictMovieOrSeriesItem(pageTitle, effectiveJobUrl)) {
         getRawDb().prepare(
           "UPDATE crawl_jobs SET status = 'skipped', error = 'Kısa video / fragman / müzik elendi', finished_at = ? WHERE id = ?"
         ).run(new Date().toISOString(), job.id);
@@ -711,21 +1146,21 @@ export async function runVodWorker(batchSize?: number): Promise<{
       }
 
       // First try picking the highest-resolution Full HD stream from statically extracted URLs + sibling 1080p expansions
-      let bestPick = await selectBestFullHdStream(streamUrls, job.url, pageTitle);
+      let bestPick = await selectBestFullHdStream(streamUrls, effectiveJobUrl, pageTitle, extraHeadersByUrl);
 
-      // If JS player/WAF prevented static extraction OR best static resolution is < 1080p, escalate to Playwright headless Chromium (with Cookie Vault cookies injected)
+      // If JS player/WAF prevented static extraction OR best static resolution is < 1080p, escalate to Playwright CDP Chromium
       const shouldEscalatePlaywright =
         (isBlockedOrEmpty || !bestPick || bestPick.val.maxHeight < 1080) &&
-        /hdfilmcehennemi|dizipal|ddizi|trdiziizle|puhutv|tvplus|fullhdfilmizlesene|infilmizle|filmmakinesi|showtv|kanald|trt|atv|startv/i.test(
-          job.url
+        /hdfilmcehennemi|dizipal|ddizi|trdiziizle|puhutv|tvplus|fullhdfilmizlesene|infilmizle|hdonlineizle|filmmakinesi|showtv|kanald|trt|atv|startv/i.test(
+          effectiveJobUrl
         );
 
       if (shouldEscalatePlaywright) {
-        const pw = await extractPlaywrightVodStreams(job.url, 15000);
-        if (pw.pageTitle && (!pageTitle || pageTitle === "Bilinmeyen" || pageTitle === titleFromUrlSlug(job.url))) {
+        const pw = await extractPlaywrightVodStreams(effectiveJobUrl, 15000);
+        if (pw.pageTitle && (!pageTitle || pageTitle === "Bilinmeyen" || pageTitle === titleFromUrlSlug(effectiveJobUrl))) {
           pageTitle = pw.pageTitle.replace(/(\s*[-|]\s*.*$)/, "").trim() || pageTitle;
         }
-        if (!isStrictMovieOrSeriesItem(pageTitle, job.url)) {
+        if (!isStrictMovieOrSeriesItem(pageTitle, effectiveJobUrl)) {
           getRawDb().prepare(
             "UPDATE crawl_jobs SET status = 'skipped', error = 'Kısa video / fragman / müzik elendi', finished_at = ? WHERE id = ?"
           ).run(new Date().toISOString(), job.id);
@@ -734,7 +1169,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
         }
         if (!posterUrl && pw.posterUrl) posterUrl = pw.posterUrl;
         if (pw.streams.length > 0) {
-          const pwBest = await selectBestFullHdStream(pw.streams, job.url, pageTitle);
+          const pwBest = await selectBestFullHdStream(pw.streams, effectiveJobUrl, pageTitle, extraHeadersByUrl);
           if (pwBest && (!bestPick || scoreVodCandidate(pwBest.url, pwBest.val) > scoreVodCandidate(bestPick.url, bestPick.val))) {
             bestPick = pwBest;
           }
@@ -827,14 +1262,15 @@ export async function runVodWorker(batchSize?: number): Promise<{
 
         if (!exists) {
           const tsNow = new Date().toISOString();
+          const serializedCustomHeaders = JSON.stringify(val.customHeaders || {});
           activeDb.prepare(
             `
             INSERT OR REPLACE INTO autonomous_streams (
               id, title, normalized_title, type, category, stream_url,
               poster_image_url, resolution, quality_tier, quality_reason, bitrate_kbps, variants, response_ms, source, source_website,
-              failover_group, release_year, broadcaster, season_number, episode_number,
+              custom_headers, failover_group, release_year, broadcaster, season_number, episode_number,
               status, is_active, priority, geo_country, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, 'TR', ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, 'TR', ?, ?)
           `
           ).run(
             streamId,
@@ -852,6 +1288,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
             val.responseMs,
             sourceName,
             job.url,
+            serializedCustomHeaders,
             failoverGroup,
             vodMeta.releaseYear,
             vodMeta.broadcaster || sourceName,
@@ -863,10 +1300,13 @@ export async function runVodWorker(batchSize?: number): Promise<{
           );
           streamsFound++;
         } else {
+          const serializedCustomHeaders = JSON.stringify(val.customHeaders || {});
           activeDb.prepare(
             `UPDATE autonomous_streams
              SET resolution = ?, quality_tier = ?, quality_reason = ?, bitrate_kbps = COALESCE(?, bitrate_kbps),
-                 variants = ?, response_ms = ?, failover_group = ?,
+                 variants = ?, response_ms = ?,
+                 custom_headers = CASE WHEN ? != '{}' THEN ? ELSE custom_headers END,
+                 failover_group = ?,
                  release_year = COALESCE(release_year, ?),
                  broadcaster = COALESCE(broadcaster, ?),
                  season_number = COALESCE(season_number, ?),
@@ -880,6 +1320,8 @@ export async function runVodWorker(batchSize?: number): Promise<{
             val.bitrateKbps,
             JSON.stringify(val.variants || []),
             val.responseMs,
+            serializedCustomHeaders,
+            serializedCustomHeaders,
             failoverGroup,
             vodMeta.releaseYear,
             vodMeta.broadcaster || sourceName,
@@ -890,15 +1332,28 @@ export async function runVodWorker(batchSize?: number): Promise<{
             exists.id
           );
         }
-      }
 
-      getRawDb().prepare("UPDATE crawl_jobs SET status = 'done', locked_at = NULL, finished_at = ? WHERE id = ?").run(
-        new Date().toISOString(),
-        job.id
-      );
-      logs.push(
-        `İşlendi: "${pageTitle}" (${bestPick ? `${normalizeVodQualityFields(bestPick.val).resolution}` : `${streamUrls.length} aday`})`
-      );
+        getRawDb().prepare("UPDATE crawl_jobs SET status = 'done', locked_at = NULL, finished_at = ? WHERE id = ?").run(
+          new Date().toISOString(),
+          job.id
+        );
+        logs.push(
+          `İşlendi: "${pageTitle}" (${normalizeVodQualityFields(bestPick.val).resolution})`
+        );
+      } else if ((job.attempts || 0) < 2) {
+        const retryState = scheduleJobRetryOrDead({
+          id: job.id,
+          httpStatus: res.status || 200,
+          error: `Oynatılabilir akış ayıklanamadı (${streamUrls.length} aday elendi)`,
+          errorKind: "transient",
+        });
+        logs.push(`Tekrar Kuyrukta [${pageTitle}]: Akış bulunamadı -> ${retryState.finalStatus}`);
+      } else {
+        getRawDb().prepare(
+          "UPDATE crawl_jobs SET status = 'skipped', locked_at = NULL, error = 'Oynatılabilir video akışı bulunamadı', finished_at = ? WHERE id = ?"
+        ).run(new Date().toISOString(), job.id);
+        logs.push(`Atlandı (Akış yok): "${pageTitle}" (${streamUrls.length} aday denendi)`);
+      }
     } catch (err: any) {
       errors++;
       try {
@@ -968,34 +1423,18 @@ export function getVodOverviewData(): VodOverviewResult {
       totalTurkSinemaFhd: number;
     };
 
+  const vodUrlFilter = `(url LIKE '%dizi%' OR url LIKE '%film%' OR url LIKE '%izle%' OR url LIKE '%ddizi%' OR url LIKE '%trdiziizle%' OR url LIKE '%puhutv%' OR url LIKE '%tvplus%' OR url LIKE '%fullhdfilmizlesene%' OR url LIKE '%infilmizle%' OR url LIKE '%hdonlineizle%' OR url LIKE '%filmmakinesi%' OR url LIKE '%dizipal%' OR url LIKE '%kanald%' OR url LIKE '%startv%' OR url LIKE '%showtv%' OR url LIKE '%filmcehennemi%') AND url NOT LIKE '%/wp-json/%' AND url NOT LIKE '%oembed%'`;
+
   const queuedJobsRow = db
-    .prepare(
-      `
-    SELECT count(*) as c FROM crawl_jobs
-    WHERE status = 'queued'
-      AND (url LIKE '%dizi%' OR url LIKE '%film%' OR url LIKE '%izle%' OR url LIKE '%ddizi%' OR url LIKE '%trdiziizle%' OR url LIKE '%puhutv%' OR url LIKE '%tvplus%' OR url LIKE '%fullhdfilmizlesene%' OR url LIKE '%infilmizle%' OR url LIKE '%filmmakinesi%' OR url LIKE '%dizipal%' OR url LIKE '%kanald%' OR url LIKE '%startv%' OR url LIKE '%showtv%' OR url LIKE '%filmcehennemi%')
-  `
-    )
+    .prepare(`SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued' AND ${vodUrlFilter}`)
     .get() as { c: number };
 
   const runningJobsRow = db
-    .prepare(
-      `
-    SELECT count(*) as c FROM crawl_jobs
-    WHERE status = 'running'
-      AND (url LIKE '%dizi%' OR url LIKE '%film%' OR url LIKE '%izle%' OR url LIKE '%ddizi%' OR url LIKE '%dizipal%' OR url LIKE '%kanald%' OR url LIKE '%startv%' OR url LIKE '%showtv%' OR url LIKE '%filmcehennemi%')
-  `
-    )
+    .prepare(`SELECT count(*) as c FROM crawl_jobs WHERE status = 'running' AND ${vodUrlFilter}`)
     .get() as { c: number };
 
   const completedJobsRow = db
-    .prepare(
-      `
-    SELECT count(*) as c FROM crawl_jobs
-    WHERE status = 'done'
-      AND (url LIKE '%dizi%' OR url LIKE '%film%' OR url LIKE '%izle%' OR url LIKE '%ddizi%' OR url LIKE '%dizipal%' OR url LIKE '%kanald%' OR url LIKE '%startv%' OR url LIKE '%showtv%' OR url LIKE '%filmcehennemi%')
-  `
-    )
+    .prepare(`SELECT count(*) as c FROM crawl_jobs WHERE status = 'done' AND ${vodUrlFilter}`)
     .get() as { c: number };
 
   const platformsRows = db

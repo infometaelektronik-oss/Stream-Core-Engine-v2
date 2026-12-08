@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCookieHeaderForUrl } from "@/lib/scraper/cookie-vault.server";
+import { fetchViaDoH } from "@/lib/scraper/fetch.server";
 
 const USER_AGENTS: Record<string, string> = {
   tv: "Mozilla/5.0 (Linux; Android 11; SHIELD Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
@@ -51,8 +52,11 @@ function injectIntoHtml(html: string, targetUrl: string, uaMode: string): string
     baseOrigin = parsed.origin;
   } catch {}
 
-  // Keep navigations inside the TV-Bro iframe and preserve Referer query params
+  // Keep navigations inside the TV-Bro iframe, strip CSP/SRI blockers, and preserve Referer query params
   html = html.replace(/<meta[^>]+name=["']referrer["'][^>]*>/gi, "");
+  html = html.replace(/<meta[^>]+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, "");
+  html = html.replace(/\s(?:integrity|nonce)=["'][^"']*["']/gi, "");
+  html = html.replace(/\scrossorigin(?:=["'][^"']*["'])?/gi, "");
   html = html.replace(/\starget=["']_(top|parent|blank)["']/gi, ' target="_self"');
 
   // Rewrite links, scripts, media and forms to stay inside TV-Bro proxy with UA preserved
@@ -282,21 +286,73 @@ export async function GET(request: NextRequest) {
       fetchHeaders.Range = rangeHeader;
     }
 
-    const res = await fetch(targetUrl, {
-      method: reqMethod,
-      headers: fetchHeaders,
-      ...(reqBody !== undefined ? { body: reqBody } : {}),
-      redirect: "follow",
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
+    let resStatus = 200;
+    let finalUrl = targetUrl;
+    let contentType = "application/octet-stream";
+    let acceptRanges: string | null = null;
+    let contentRange: string | null = null;
+    let resTextOverride: string | null = null;
+    let resBodyStream: ReadableStream<Uint8Array> | null = null;
+    let resArrayBuffer: ArrayBuffer | null = null;
 
-    const finalUrl = res.url || targetUrl;
-    const contentType = res.headers.get("content-type") || "application/octet-stream";
-    const isHtml = contentType.toLowerCase().includes("text/html");
+    try {
+      const res = await fetch(targetUrl, {
+        method: reqMethod,
+        headers: fetchHeaders,
+        ...(reqBody !== undefined ? { body: reqBody } : {}),
+        redirect: "follow",
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      resStatus = res.status;
+      finalUrl = res.url || targetUrl;
+      contentType = res.headers.get("content-type") || "application/octet-stream";
+      acceptRanges = res.headers.get("accept-ranges");
+      contentRange = res.headers.get("content-range");
+      if (
+        contentType.toLowerCase().includes("text/html") ||
+        contentType.toLowerCase().includes("mpegurl") ||
+        contentType.toLowerCase().includes("text/plain") ||
+        /\.m3u8(\?|$)/i.test(finalUrl) ||
+        /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(finalUrl) ||
+        /hotstream\.club\/(?:list|m3u)\//i.test(finalUrl)
+      ) {
+        resTextOverride = await res.text();
+      } else if (res.body) {
+        resBodyStream = res.body;
+      } else {
+        resArrayBuffer = await res.arrayBuffer();
+      }
+    } catch (fetchErr: any) {
+      clearTimeout(timeoutId);
+      if (fetchErr?.name === "AbortError" || (reqMethod !== "GET" && reqMethod !== "HEAD")) {
+        throw fetchErr;
+      }
+      const dohRes = await fetchViaDoH(targetUrl, {
+        method: reqMethod === "HEAD" ? "HEAD" : "GET",
+        timeoutMs: isMediaRequest ? 12000 : 8500,
+        referer: derivedReferer,
+        kind: isMediaRequest ? "media" : "document",
+        extraHeaders: fetchHeaders,
+      });
+      if (!dohRes.status || dohRes.errorKind === "network") {
+        throw fetchErr;
+      }
+      resStatus = dohRes.status;
+      finalUrl = dohRes.finalUrl || targetUrl;
+      contentType = dohRes.headers?.get("content-type") || "text/html; charset=utf-8";
+      resTextOverride = dohRes.text ?? "";
+    }
+
+    const trimmedPayload = (resTextOverride || "").trimStart();
+    const bodyIsExtM3u = trimmedPayload.startsWith("#EXTM3U") || /^#EXTINF:/m.test(trimmedPayload);
     const isM3u8 =
+      bodyIsExtM3u ||
       contentType.toLowerCase().includes("mpegurl") ||
-      finalUrl.toLowerCase().includes(".m3u8");
+      finalUrl.toLowerCase().includes(".m3u8") ||
+      /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(finalUrl) ||
+      /hotstream\.club\/(?:list|m3u)\//i.test(finalUrl);
+    const isHtml = !bodyIsExtM3u && contentType.toLowerCase().includes("text/html");
 
     const isStaticAsset =
       /\.(css|js|woff2?|ttf|eot|png|jpe?g|gif|webp|svg|ico|map)(\?|$)/i.test(targetUrl) ||
@@ -305,7 +361,7 @@ export async function GET(request: NextRequest) {
       ? "no-store"
       : isStaticAsset
       ? "public, max-age=600, stale-while-revalidate=120"
-      : isMediaRequest
+      : isMediaRequest || isM3u8
       ? "public, max-age=30"
       : isHtml
       ? "public, max-age=30, stale-while-revalidate=90"
@@ -315,7 +371,7 @@ export async function GET(request: NextRequest) {
     responseHeaders.set("Access-Control-Allow-Origin", "*");
     responseHeaders.set("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS");
     responseHeaders.set("Access-Control-Allow-Headers", "Range, Content-Type, X-Requested-With");
-    responseHeaders.set("Content-Type", contentType);
+    responseHeaders.set("Content-Type", isM3u8 ? "application/vnd.apple.mpegurl; charset=utf-8" : contentType);
     responseHeaders.set("X-Final-Url", finalUrl);
     responseHeaders.set("Cache-Control", cacheHeader);
 
@@ -323,6 +379,39 @@ export async function GET(request: NextRequest) {
       request.headers.get("sec-fetch-dest") === "script" ||
       /\.js(\?|$)/i.test(targetUrl) ||
       /\.js(\?|$)/i.test(finalUrl);
+
+    if (isM3u8 && resTextOverride !== null) {
+      const m3u8Text = resTextOverride;
+      const baseDir = finalUrl.substring(0, finalUrl.lastIndexOf("/") + 1);
+      const rewritten = m3u8Text
+        .split("\n")
+        .map((line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return line;
+          if (trimmed.startsWith("#")) {
+            return trimmed.replace(/URI="([^"]+)"/g, (_m, uri) => {
+              const abs = uri.startsWith("http")
+                ? uri
+                : uri.startsWith("/")
+                ? new URL(finalUrl).origin + uri
+                : baseDir + uri;
+              return `URI="${makeProxiedUrl(abs, uaMode)}"`;
+            });
+          }
+          const abs = trimmed.startsWith("http")
+            ? trimmed
+            : trimmed.startsWith("/")
+            ? new URL(finalUrl).origin + trimmed
+            : baseDir + trimmed;
+          return makeProxiedUrl(abs, uaMode);
+        })
+        .join("\n");
+
+      return new NextResponse(rewritten, {
+        status: resStatus,
+        headers: responseHeaders,
+      });
+    }
 
     if (isHtml) {
       if (isScriptRequest) {
@@ -335,7 +424,7 @@ export async function GET(request: NextRequest) {
           },
         });
       }
-      const rawText = await res.text();
+      const rawText = resTextOverride ?? "";
       const trimmedText = rawText.trim();
       const looksLikeAjaxOrJson =
         trimmedText === "0" ||
@@ -345,7 +434,7 @@ export async function GET(request: NextRequest) {
       const looksLikeHtmlDoc = /<(?:!doctype|html|head|body|div|script|iframe)\b/i.test(trimmedText);
       if (looksLikeAjaxOrJson || !looksLikeHtmlDoc) {
         return new NextResponse(rawText, {
-          status: res.status,
+          status: resStatus,
           headers: responseHeaders,
         });
       }
@@ -390,60 +479,31 @@ export async function GET(request: NextRequest) {
         `tv_bro_last_url=${encodeURIComponent(effectiveFinalUrl)}; Path=/api/browse/proxy; SameSite=Lax; Max-Age=3600`
       );
       return new NextResponse(html, {
-        status: res.status,
+        status: resStatus,
         headers: responseHeaders,
       });
     }
 
-    if (isM3u8) {
-      const m3u8Text = await res.text();
-      const baseDir = finalUrl.substring(0, finalUrl.lastIndexOf("/") + 1);
-      const rewritten = m3u8Text
-        .split("\n")
-        .map((line) => {
-          const trimmed = line.trim();
-          if (!trimmed) return line;
-          if (trimmed.startsWith("#")) {
-            return trimmed.replace(/URI="([^"]+)"/g, (_m, uri) => {
-              const abs = uri.startsWith("http")
-                ? uri
-                : uri.startsWith("/")
-                ? new URL(finalUrl).origin + uri
-                : baseDir + uri;
-              return `URI="${makeProxiedUrl(abs, uaMode)}"`;
-            });
-          }
-          const abs = trimmed.startsWith("http")
-            ? trimmed
-            : trimmed.startsWith("/")
-            ? new URL(finalUrl).origin + trimmed
-            : baseDir + trimmed;
-          return makeProxiedUrl(abs, uaMode);
-        })
-        .join("\n");
-
-      return new NextResponse(rewritten, {
-        status: res.status,
+    if (resTextOverride !== null) {
+      return new NextResponse(resTextOverride, {
+        status: resStatus,
         headers: responseHeaders,
       });
     }
 
     // Stream binary assets cleanly without corrupting buffers
-    const acceptRanges = res.headers.get("accept-ranges");
-    const contentRange = res.headers.get("content-range");
     if (acceptRanges) responseHeaders.set("Accept-Ranges", acceptRanges);
     if (contentRange) responseHeaders.set("Content-Range", contentRange);
 
-    if (res.body) {
-      return new NextResponse(res.body, {
-        status: res.status,
+    if (resBodyStream) {
+      return new NextResponse(resBodyStream, {
+        status: resStatus,
         headers: responseHeaders,
       });
     }
 
-    const buf = await res.arrayBuffer();
-    return new NextResponse(buf, {
-      status: res.status,
+    return new NextResponse(resArrayBuffer ?? new ArrayBuffer(0), {
+      status: resStatus,
       headers: responseHeaders,
     });
   } catch (err: any) {
