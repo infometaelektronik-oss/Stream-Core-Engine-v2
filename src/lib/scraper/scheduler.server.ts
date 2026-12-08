@@ -1,0 +1,715 @@
+// Autonomous Persistent Engine Scheduler (1.1 + 24/7 VOD Daemon)
+// Manages continuous queue draining, persistent 24/7 autonomous Film & Dizi discovery/extraction,
+// periodic verification, health checks, AI agent maintenance, EPG sync, and VACUUM INTO backups,
+// plus external cron cycle execution for headless/serverless 24/7 operation.
+import {
+  getRawDb,
+  backupDatabase,
+  listDatabaseBackups,
+  computeDynamicBatchSize,
+  isCorruptionError,
+  ensureHealthyDbOrRecover,
+} from "../db";
+import { runDiscovery, runWorker, runHealthCheck, runPendingVerification } from "./orchestrator.server";
+import { runTurkishMediaCrawler, runVodWorker, getVodOverviewData } from "./turkish-media-crawler.server";
+import { runAiMaintenanceAgent } from "./ai-agent.server";
+import { syncEpg } from "./epg.server";
+import { runForumCrawler } from "./forum-crawler.server";
+import { runAutonomousTvBroAgent } from "./tvbro-agent.server";
+
+export interface SchedulerIntervals {
+  idleSleepMinMs: number;
+  idleSleepMaxMs: number;
+  busyDelayMs: number;
+  vodWorkerMs: number;
+  pendingVerifyMs: number;
+  healthCheckMs: number;
+  discoverMs: number;
+  vodCrawlerMs: number;
+  forumCrawlerMs: number;
+  tvBroAgentMs: number;
+  aiAgentMs: number;
+  epgSyncMs: number;
+  backupMs: number;
+}
+
+export type AutonomousProfile = "balanced" | "intensive" | "ultra";
+
+export interface AutonomousVodConfig {
+  enabled: boolean;
+  profile: AutonomousProfile;
+  vodWorkerIntervalSec: number;
+  vodCrawlerIntervalMin: number;
+  crawlerMaxPages: number;
+  workerBatchSize: number;
+  verifyPendingAfterCrawl: boolean;
+  updatedAt: string;
+}
+
+export interface AutonomousVodHeartbeat {
+  cyclesCompleted: number;
+  totalPagesScanned: number;
+  totalItemsDiscovered: number;
+  totalStreamsAdded: number;
+  totalErrors: number;
+  lastCycleStartedAt: string | null;
+  lastCycleFinishedAt: string | null;
+  lastCycleSource: "scheduler" | "cron" | "manual" | null;
+  lastCycleSummary: string;
+  lastError: string | null;
+}
+
+const PROFILE_PRESETS: Record<
+  AutonomousProfile,
+  Pick<AutonomousVodConfig, "vodWorkerIntervalSec" | "vodCrawlerIntervalMin" | "crawlerMaxPages" | "workerBatchSize">
+> = {
+  balanced: {
+    vodWorkerIntervalSec: 90,
+    vodCrawlerIntervalMin: 25,
+    crawlerMaxPages: 3,
+    workerBatchSize: 6,
+  },
+  intensive: {
+    vodWorkerIntervalSec: 40,
+    vodCrawlerIntervalMin: 12,
+    crawlerMaxPages: 5,
+    workerBatchSize: 10,
+  },
+  ultra: {
+    vodWorkerIntervalSec: 20,
+    vodCrawlerIntervalMin: 5,
+    crawlerMaxPages: 8,
+    workerBatchSize: 16,
+  },
+};
+
+const CONFIG_KEY = "autonomous_vod_config";
+const HEARTBEAT_KEY = "autonomous_vod_heartbeat";
+
+export function getAutonomousVodConfig(): AutonomousVodConfig {
+  const defaults: AutonomousVodConfig = {
+    enabled: true,
+    profile: "intensive",
+    ...PROFILE_PRESETS.intensive,
+    verifyPendingAfterCrawl: true,
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    const db = getRawDb();
+    const row = db.prepare("SELECT value FROM engine_settings WHERE key = ?").get(CONFIG_KEY) as
+      | { value?: string }
+      | undefined;
+    if (!row?.value) {
+      db.prepare("INSERT OR IGNORE INTO engine_settings (key, value, updated_at) VALUES (?, ?, ?)").run(
+        CONFIG_KEY,
+        JSON.stringify(defaults),
+        defaults.updatedAt
+      );
+      return defaults;
+    }
+    const parsed = JSON.parse(row.value) as Partial<AutonomousVodConfig>;
+    const profile: AutonomousProfile =
+      parsed.profile === "balanced" || parsed.profile === "intensive" || parsed.profile === "ultra"
+        ? parsed.profile
+        : "intensive";
+    return {
+      enabled: parsed.enabled !== false,
+      profile,
+      vodWorkerIntervalSec: Math.max(15, Math.min(600, Number(parsed.vodWorkerIntervalSec) || PROFILE_PRESETS[profile].vodWorkerIntervalSec)),
+      vodCrawlerIntervalMin: Math.max(3, Math.min(240, Number(parsed.vodCrawlerIntervalMin) || PROFILE_PRESETS[profile].vodCrawlerIntervalMin)),
+      crawlerMaxPages: Math.max(1, Math.min(15, Number(parsed.crawlerMaxPages) || PROFILE_PRESETS[profile].crawlerMaxPages)),
+      workerBatchSize: Math.max(2, Math.min(30, Number(parsed.workerBatchSize) || PROFILE_PRESETS[profile].workerBatchSize)),
+      verifyPendingAfterCrawl: parsed.verifyPendingAfterCrawl !== false,
+      updatedAt: parsed.updatedAt || defaults.updatedAt,
+    };
+  } catch (err) {
+    if (isCorruptionError(err)) {
+      try {
+        ensureHealthyDbOrRecover(err);
+      } catch {}
+    }
+    return defaults;
+  }
+}
+
+export function updateAutonomousVodConfig(patch: Partial<AutonomousVodConfig>): AutonomousVodConfig {
+  const current = getAutonomousVodConfig();
+  const nextProfile: AutonomousProfile =
+    patch.profile === "balanced" || patch.profile === "intensive" || patch.profile === "ultra"
+      ? patch.profile
+      : current.profile;
+
+  const presetValues =
+    patch.profile && patch.profile !== current.profile ? PROFILE_PRESETS[nextProfile] : undefined;
+
+  const merged: AutonomousVodConfig = {
+    enabled: typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
+    profile: nextProfile,
+    vodWorkerIntervalSec: Math.max(
+      15,
+      Math.min(600, Number(patch.vodWorkerIntervalSec ?? presetValues?.vodWorkerIntervalSec ?? current.vodWorkerIntervalSec))
+    ),
+    vodCrawlerIntervalMin: Math.max(
+      3,
+      Math.min(240, Number(patch.vodCrawlerIntervalMin ?? presetValues?.vodCrawlerIntervalMin ?? current.vodCrawlerIntervalMin))
+    ),
+    crawlerMaxPages: Math.max(
+      1,
+      Math.min(15, Number(patch.crawlerMaxPages ?? presetValues?.crawlerMaxPages ?? current.crawlerMaxPages))
+    ),
+    workerBatchSize: Math.max(
+      2,
+      Math.min(30, Number(patch.workerBatchSize ?? presetValues?.workerBatchSize ?? current.workerBatchSize))
+    ),
+    verifyPendingAfterCrawl:
+      typeof patch.verifyPendingAfterCrawl === "boolean"
+        ? patch.verifyPendingAfterCrawl
+        : current.verifyPendingAfterCrawl,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const db = getRawDb();
+  db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES (?, ?, ?)").run(
+    CONFIG_KEY,
+    JSON.stringify(merged),
+    merged.updatedAt
+  );
+
+  try {
+    getGlobalSchedulerHandle()?.wake();
+  } catch {}
+
+  return merged;
+}
+
+export function getAutonomousVodHeartbeat(): AutonomousVodHeartbeat {
+  const empty: AutonomousVodHeartbeat = {
+    cyclesCompleted: 0,
+    totalPagesScanned: 0,
+    totalItemsDiscovered: 0,
+    totalStreamsAdded: 0,
+    totalErrors: 0,
+    lastCycleStartedAt: null,
+    lastCycleFinishedAt: null,
+    lastCycleSource: null,
+    lastCycleSummary: "Henüz tam otonom tur çalışmadı.",
+    lastError: null,
+  };
+  try {
+    const db = getRawDb();
+    const row = db.prepare("SELECT value FROM engine_settings WHERE key = ?").get(HEARTBEAT_KEY) as
+      | { value?: string }
+      | undefined;
+    if (!row?.value) return empty;
+    return { ...empty, ...(JSON.parse(row.value) as Partial<AutonomousVodHeartbeat>) };
+  } catch {
+    return empty;
+  }
+}
+
+function saveAutonomousVodHeartbeat(hb: AutonomousVodHeartbeat): void {
+  try {
+    const db = getRawDb();
+    db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES (?, ?, ?)").run(
+      HEARTBEAT_KEY,
+      JSON.stringify(hb),
+      new Date().toISOString()
+    );
+  } catch {}
+}
+
+let activeVodCyclePromise: Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  source: "scheduler" | "cron" | "manual";
+  pagesScanned: number;
+  itemsDiscovered: number;
+  processedJobs: number;
+  streamsAdded: number;
+  pendingVerified: number;
+  durationMs: number;
+  summary: string;
+  heartbeat: AutonomousVodHeartbeat;
+}> | null = null;
+
+export async function runFullAutonomousVodCycle(opts: {
+  source?: "scheduler" | "cron" | "manual";
+  maxPages?: number;
+  batchSize?: number;
+  forceCrawler?: boolean;
+} = {}) {
+  if (activeVodCyclePromise) {
+    return activeVodCyclePromise;
+  }
+
+  const source = opts.source || "manual";
+  activeVodCyclePromise = (async () => {
+    const startedMs = Date.now();
+    const startedIso = new Date(startedMs).toISOString();
+    const cfg = getAutonomousVodConfig();
+    const prevHb = getAutonomousVodHeartbeat();
+
+    let pagesScanned = 0;
+    let itemsDiscovered = 0;
+    let processedJobs = 0;
+    let streamsAdded = 0;
+    let pendingVerified = 0;
+    let errorsCount = 0;
+
+    saveAutonomousVodHeartbeat({
+      ...prevHb,
+      lastCycleStartedAt: startedIso,
+      lastCycleSource: source,
+      lastError: null,
+    });
+
+    try {
+      const vodOverview = getVodOverviewData();
+      const lastFinishedMs = prevHb.lastCycleFinishedAt ? Date.parse(prevHb.lastCycleFinishedAt) : 0;
+      const crawlerIntervalMs = cfg.vodCrawlerIntervalMin * 60_000;
+      const shouldCrawl =
+        Boolean(opts.forceCrawler) ||
+        source === "cron" ||
+        vodOverview.queuedVodJobs < 25 ||
+        !lastFinishedMs ||
+        Date.now() - lastFinishedMs >= crawlerIntervalMs;
+
+      if (shouldCrawl) {
+        const crawlRes = await runTurkishMediaCrawler(opts.maxPages ?? cfg.crawlerMaxPages, { skipAutoWorker: true });
+        pagesScanned += crawlRes.pagesScanned || 0;
+        itemsDiscovered += crawlRes.itemsDiscovered || 0;
+        streamsAdded += crawlRes.streamsAdded || 0;
+
+        try {
+          const forumRes = await runForumCrawler({ maxSites: 2 });
+          pagesScanned += forumRes.sitesScanned + forumRes.threadPagesScanned;
+          itemsDiscovered += forumRes.linksExtracted;
+          streamsAdded += forumRes.inserted;
+        } catch {}
+
+        try {
+          const tvbroRes = await runAutonomousTvBroAgent({ maxTargets: 1 });
+          pagesScanned += tvbroRes.targetsVisited + tvbroRes.subpagesVisited;
+          itemsDiscovered += tvbroRes.capturedCount;
+          streamsAdded += tvbroRes.verifiedAdmitted;
+        } catch {}
+      }
+
+      const workerRes = await runVodWorker(opts.batchSize ?? cfg.workerBatchSize);
+      processedJobs += workerRes.processed || 0;
+      streamsAdded += workerRes.streamsFound || 0;
+      errorsCount += workerRes.errors || 0;
+
+      const activeTasks = getGlobalSchedulerHandle()?.getStatus().activeTasks || [];
+      if (cfg.verifyPendingAfterCrawl && !activeTasks.includes("pending_verify")) {
+        try {
+          const verRes: any = await runPendingVerification();
+          pendingVerified = Number(verRes?.activated || verRes?.verified || 0);
+        } catch {}
+      }
+
+      const durationMs = Date.now() - startedMs;
+      const summary = `7/24 Otonom Tur (${source}): ${pagesScanned} sayfa tarandı, ${itemsDiscovered} içerik bulundu, ${processedJobs} kuyruk işlendi, ${streamsAdded} yeni film/dizi akışı eklendi (${Math.round(
+        durationMs / 1000
+      )} sn).`;
+
+      const nextHb: AutonomousVodHeartbeat = {
+        cyclesCompleted: (prevHb.cyclesCompleted || 0) + 1,
+        totalPagesScanned: (prevHb.totalPagesScanned || 0) + pagesScanned,
+        totalItemsDiscovered: (prevHb.totalItemsDiscovered || 0) + itemsDiscovered,
+        totalStreamsAdded: (prevHb.totalStreamsAdded || 0) + streamsAdded,
+        totalErrors: (prevHb.totalErrors || 0) + errorsCount,
+        lastCycleStartedAt: startedIso,
+        lastCycleFinishedAt: new Date().toISOString(),
+        lastCycleSource: source,
+        lastCycleSummary: summary,
+        lastError: null,
+      };
+      saveAutonomousVodHeartbeat(nextHb);
+
+      try {
+        const db = getRawDb();
+        db.prepare(
+          `INSERT INTO scraper_logs (level, phase, message, meta, created_at)
+           VALUES ('ok', 'autonomous_vod', ?, ?, ?)`
+        ).run(
+          summary,
+          JSON.stringify({ source, pagesScanned, itemsDiscovered, processedJobs, streamsAdded, pendingVerified, durationMs }),
+          new Date().toISOString()
+        );
+      } catch {}
+
+      return {
+        ok: true,
+        source,
+        pagesScanned,
+        itemsDiscovered,
+        processedJobs,
+        streamsAdded,
+        pendingVerified,
+        durationMs,
+        summary,
+        heartbeat: nextHb,
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err || "Otonom VOD hatası");
+      const nextHb: AutonomousVodHeartbeat = {
+        ...prevHb,
+        totalErrors: (prevHb.totalErrors || 0) + 1,
+        lastCycleStartedAt: startedIso,
+        lastCycleFinishedAt: new Date().toISOString(),
+        lastCycleSource: source,
+        lastError: msg,
+      };
+      saveAutonomousVodHeartbeat(nextHb);
+      throw err;
+    } finally {
+      activeVodCyclePromise = null;
+    }
+  })();
+
+  return activeVodCyclePromise;
+}
+
+export function getConfiguredIntervals(overrides: Partial<SchedulerIntervals> = {}): SchedulerIntervals {
+  const numEnv = (name: string, fallback: number): number => {
+    const v = Number(process.env[name]);
+    return Number.isFinite(v) && v >= 1000 ? v : fallback;
+  };
+  const vodCfg = getAutonomousVodConfig();
+  let adaptivePendingMs = 2 * 60_000;
+  try {
+    const pendingRow = getRawDb()
+      .prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'pending'")
+      .get() as { c: number } | undefined;
+    if (Number(pendingRow?.c || 0) > 20) {
+      adaptivePendingMs = 25_000;
+    }
+  } catch {}
+  return {
+    idleSleepMinMs: overrides.idleSleepMinMs ?? numEnv("SCHED_IDLE_MIN_MS", 30_000),
+    idleSleepMaxMs: overrides.idleSleepMaxMs ?? numEnv("SCHED_IDLE_MAX_MS", 60_000),
+    busyDelayMs: overrides.busyDelayMs ?? 500,
+    vodWorkerMs: overrides.vodWorkerMs ?? numEnv("SCHED_VOD_WORKER_MS", vodCfg.vodWorkerIntervalSec * 1000),
+    pendingVerifyMs: overrides.pendingVerifyMs ?? numEnv("SCHED_PENDING_VERIFY_MS", adaptivePendingMs),
+    healthCheckMs: overrides.healthCheckMs ?? numEnv("SCHED_HEALTH_MS", 5 * 60_000),
+    discoverMs: overrides.discoverMs ?? numEnv("SCHED_DISCOVER_MS", 20 * 60_000),
+    vodCrawlerMs: overrides.vodCrawlerMs ?? numEnv("SCHED_VOD_CRAWLER_MS", vodCfg.vodCrawlerIntervalMin * 60_000),
+    forumCrawlerMs: overrides.forumCrawlerMs ?? numEnv("SCHED_FORUM_CRAWLER_MS", 15 * 60_000),
+    tvBroAgentMs: overrides.tvBroAgentMs ?? numEnv("SCHED_TVBRO_AGENT_MS", 12 * 60_000),
+    aiAgentMs: overrides.aiAgentMs ?? numEnv("SCHED_AI_AGENT_MS", 45 * 60_000),
+    epgSyncMs: overrides.epgSyncMs ?? numEnv("SCHED_EPG_MS", 2 * 3600_000),
+    backupMs: overrides.backupMs ?? numEnv("SCHED_BACKUP_MS", 15 * 60_000),
+  };
+}
+
+export interface SchedulerHandle {
+  stop: (graceMs?: number) => Promise<void>;
+  wake: () => void;
+  getStatus: () => {
+    running: boolean;
+    startedAt: string;
+    activeTasks: string[];
+    lastRunAt: Record<string, string>;
+    lastErrors: Record<string, string>;
+    intervals: SchedulerIntervals;
+    cycleRunning: boolean;
+  };
+}
+
+const GLOBAL_SCHEDULER_KEY = "__cseSchedulerHandle";
+
+function getGlobalSchedulerHandle(): SchedulerHandle | null {
+  return ((globalThis as Record<string, unknown>)[GLOBAL_SCHEDULER_KEY] as SchedulerHandle | undefined) || null;
+}
+
+export function getActiveSchedulerStatus() {
+  const handle = getGlobalSchedulerHandle();
+  const config = getAutonomousVodConfig();
+  const heartbeat = getAutonomousVodHeartbeat();
+  const vodOverview = getVodOverviewData();
+
+  return {
+    daemonRunning: Boolean(handle?.getStatus().running),
+    startedAt: handle?.getStatus().startedAt || null,
+    activeTasks: handle?.getStatus().activeTasks || [],
+    lastRunAt: handle?.getStatus().lastRunAt || {},
+    lastErrors: handle?.getStatus().lastErrors || {},
+    cycleRunning: Boolean(activeVodCyclePromise),
+    config,
+    heartbeat,
+    vodOverview,
+  };
+}
+
+function recordSchedulerLog(level: "info" | "ok" | "warn" | "error", phase: string, message: string, meta?: Record<string, unknown>) {
+  try {
+    const db = getRawDb();
+    db.prepare(
+      `INSERT INTO scraper_logs (level, phase, message, meta, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(level, phase, message, JSON.stringify(meta || {}), new Date().toISOString());
+  } catch {
+    /* ignore DB logging error */
+  }
+}
+
+function recordSchedulerError(task: string, err: unknown) {
+  const message = err instanceof Error ? err.message : String(err || "Bilinmeyen hata");
+  recordSchedulerLog(
+    "error",
+    "scheduler",
+    `[Zamanlayıcı] ${task} hatası (döngü devam ediyor): ${message}`,
+    { task, message }
+  );
+  console.warn(`[Scheduler:${task}]`, message);
+}
+
+function hasReadyQueuedJobs(): boolean {
+  const queryReady = () => {
+    const db = getRawDb();
+    const nowIso = new Date().toISOString();
+    const row = db
+      .prepare(
+        `SELECT 1 FROM crawl_jobs
+         WHERE status = 'queued'
+           AND (next_retry_at IS NULL OR next_retry_at <= ?)
+         LIMIT 1`
+      )
+      .get(nowIso);
+    return Boolean(row);
+  };
+  try {
+    return queryReady();
+  } catch (err) {
+    if (isCorruptionError(err)) {
+      try {
+        ensureHealthyDbOrRecover(err);
+        return queryReady();
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+}
+
+export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> = {}): SchedulerHandle {
+  const baseOverrides = overrides;
+  const runningTasks = new Set<string>();
+  const inFlight = new Set<Promise<void>>();
+  const lastRunMs = new Map<string, number>();
+  const lastRunAt: Record<string, string> = {};
+  const lastErrors: Record<string, string> = {};
+  const startedAtMs = Date.now();
+  const startedAtIso = new Date(startedAtMs).toISOString();
+
+  let stopped = false;
+  let sleepResolve: (() => void) | null = null;
+  let sleepTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const interruptibleSleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (stopped) {
+        resolve();
+        return;
+      }
+      sleepResolve = resolve;
+      sleepTimer = setTimeout(() => {
+        sleepTimer = null;
+        sleepResolve = null;
+        resolve();
+      }, ms);
+    });
+
+  const runExclusive = (task: string, fn: () => Promise<unknown>): Promise<void> | null => {
+    if (stopped || runningTasks.has(task)) return null;
+    runningTasks.add(task);
+    lastRunMs.set(task, Date.now());
+    lastRunAt[task] = new Date().toISOString();
+
+    let p!: Promise<void>;
+    p = (async () => {
+      try {
+        await fn();
+        delete lastErrors[task];
+      } catch (err) {
+        if (isCorruptionError(err)) {
+          try {
+            const heal = ensureHealthyDbOrRecover(err);
+            recordSchedulerLog(
+              "warn",
+              "db_self_heal",
+              `[DB Self-Heal] ${task} sırasında veritabanı bozulması algılandı ve otomatik onarıldı (${heal.method}).`,
+              { task, method: heal.method }
+            );
+            await fn();
+            delete lastErrors[task];
+            return;
+          } catch (retryErr) {
+            const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+            lastErrors[task] = msg;
+            recordSchedulerError(task, retryErr);
+            return;
+          }
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        lastErrors[task] = msg;
+        recordSchedulerError(task, err);
+      } finally {
+        runningTasks.delete(task);
+        inFlight.delete(p);
+      }
+    })();
+
+    inFlight.add(p);
+    return p;
+  };
+
+  // Continuous worker drain loop
+  const workerLoop = (async () => {
+    await interruptibleSleep(8_000);
+    while (!stopped) {
+      const intervals = getConfiguredIntervals(baseOverrides);
+      if (hasReadyQueuedJobs()) {
+        const taskPromise = runExclusive("worker", async () => {
+          const res = await runWorker({ batch: computeDynamicBatchSize("worker", 6) });
+          if (res.pages > 0 || res.inserted > 0) {
+            console.log(
+              `[Scheduler:worker] Pages=${res.pages}, Inserted=${res.inserted}, Updated=${res.updated}`
+            );
+          }
+        });
+        if (taskPromise) {
+          await taskPromise;
+        }
+        await interruptibleSleep(intervals.busyDelayMs);
+      } else {
+        const span = Math.max(0, intervals.idleSleepMaxMs - intervals.idleSleepMinMs);
+        const jitterWait = intervals.idleSleepMinMs + Math.floor(Math.random() * (span + 1));
+        await interruptibleSleep(jitterWait);
+      }
+    }
+  })();
+  inFlight.add(workerLoop);
+
+  const scheduleDueTasks = () => {
+    if (stopped) return;
+    const now = Date.now();
+    const intervals = getConfiguredIntervals(baseOverrides);
+    const vodCfg = getAutonomousVodConfig();
+
+    const due = (key: string, intervalMs: number, initialOffsetMs: number): boolean => {
+      const prev = lastRunMs.get(key);
+      if (prev === undefined) {
+        return now - startedAtMs >= initialOffsetMs;
+      }
+      return now - prev >= intervalMs;
+    };
+
+    if (vodCfg.enabled) {
+      if (due("vod_worker", intervals.vodWorkerMs, 15_000)) {
+        void runExclusive("vod_worker", () => runVodWorker(vodCfg.workerBatchSize));
+      }
+      if (due("vod_crawler", intervals.vodCrawlerMs, 45_000)) {
+        void runExclusive("vod_crawler", () =>
+          runFullAutonomousVodCycle({
+            source: "scheduler",
+            maxPages: vodCfg.crawlerMaxPages,
+            batchSize: vodCfg.workerBatchSize,
+            forceCrawler: true,
+          })
+        );
+      }
+    }
+
+    if (due("pending_verify", intervals.pendingVerifyMs, 20_000)) {
+      void runExclusive("pending_verify", () => runPendingVerification());
+    }
+    if (due("forum_crawler", intervals.forumCrawlerMs, 35_000)) {
+      void runExclusive("forum_crawler", () => runForumCrawler({ maxSites: 3 }));
+    }
+    if (due("tvbro_agent", intervals.tvBroAgentMs, 50_000)) {
+      void runExclusive("tvbro_agent", () => runAutonomousTvBroAgent({ maxTargets: 2 }));
+    }
+    if (due("health", intervals.healthCheckMs, 20_000)) {
+      void runExclusive("health", async () => {
+        const summary = await runHealthCheck();
+        if (summary.quarantined > 0 || summary.killed > 0 || summary.restored > 0) {
+          console.log(
+            `[Scheduler:health] Checked=${summary.checked}, Quarantined=${summary.quarantined}, Deleted=${summary.killed}, Restored=${summary.restored}`
+          );
+        }
+      });
+    }
+    if (due("discover", intervals.discoverMs, 3 * 60_000)) {
+      void runExclusive("discover", () => runDiscovery({ manual: false }));
+    }
+    if (due("ai_agent", intervals.aiAgentMs, 35_000)) {
+      void runExclusive("ai_agent", () => runAiMaintenanceAgent());
+    }
+    if (due("epg", intervals.epgSyncMs, 25_000)) {
+      void runExclusive("epg", () => syncEpg());
+    }
+    if (due("backup", intervals.backupMs, 30_000)) {
+      const existingBackups = listDatabaseBackups();
+      const latestMs = existingBackups[0]?.createdAt ? Date.parse(existingBackups[0].createdAt) : 0;
+      if (!latestMs || now - latestMs >= intervals.backupMs) {
+        void runExclusive("backup", async () => {
+          const b = backupDatabase({ keep: 5 });
+          if (b.ok) {
+            console.log(`[Scheduler:backup] Snapshot saved: ${b.file} (pruned ${b.pruned})`);
+          }
+        });
+      } else {
+        lastRunMs.set("backup", latestMs);
+      }
+    }
+  };
+
+  const periodicTicker = setInterval(scheduleDueTasks, 15_000);
+
+  const handle: SchedulerHandle = {
+    async stop(graceMs = 8_000) {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(periodicTicker);
+      if (sleepTimer) {
+        clearTimeout(sleepTimer);
+        sleepTimer = null;
+      }
+      if (sleepResolve) {
+        sleepResolve();
+        sleepResolve = null;
+      }
+      const pending = Array.from(inFlight);
+      if (pending.length > 0) {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((r) => setTimeout(r, graceMs)),
+        ]);
+      }
+      if ((globalThis as Record<string, unknown>)[GLOBAL_SCHEDULER_KEY] === handle) {
+        delete (globalThis as Record<string, unknown>)[GLOBAL_SCHEDULER_KEY];
+      }
+    },
+    wake() {
+      scheduleDueTasks();
+    },
+    getStatus() {
+      return {
+        running: !stopped,
+        startedAt: startedAtIso,
+        activeTasks: Array.from(runningTasks),
+        lastRunAt: { ...lastRunAt },
+        lastErrors: { ...lastErrors },
+        intervals: getConfiguredIntervals(baseOverrides),
+        cycleRunning: Boolean(activeVodCyclePromise),
+      };
+    },
+  };
+
+  (globalThis as Record<string, unknown>)[GLOBAL_SCHEDULER_KEY] = handle;
+  return handle;
+}

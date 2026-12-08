@@ -1,0 +1,249 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'husehus92@gmail.com'
+      );
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // 3. Entity Validation Blueprints (synchronized with firebase-blueprint.json)
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 512))
+        && data.role is string && (data.role == 'user' || data.role == 'admin')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'preferredQuality', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'whatsappWebhookUrl', 'preferredQuality', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('whatsappWebhookUrl' in data) || (data.whatsappWebhookUrl is string && data.whatsappWebhookUrl.size() <= 512))
+        && data.preferredQuality is string && (data.preferredQuality in ['all', '4K', '1080P', '720P'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPlaylistPreset(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'filterType', 'qualityFilter', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'filterType', 'qualityFilter', 'broadcasterFilter', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.filterType is string && (data.filterType in ['all', 'live_tv', 'movie', 'series', 'yesilcam', 'turk_sinema'])
+        && data.qualityFilter is string && (data.qualityFilter in ['all', '4K', '1080P', '720P'])
+        && (!('broadcasterFilter' in data) || (data.broadcasterFilter is string && data.broadcasterFilter.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserFavoriteStream(data, userId) {
+      return data.keys().hasAll(['ownerId', 'streamId', 'title', 'mediaType', 'category', 'qualityTier', 'streamUrl', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'streamId', 'title', 'mediaType', 'category', 'qualityTier', 'streamUrl', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.streamId is string && isValidId(data.streamId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.mediaType is string && (data.mediaType in ['live_tv', 'movie', 'series', 'radio'])
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.qualityTier is string && data.qualityTier.size() >= 1 && data.qualityTier.size() <= 20
+        && data.streamUrl is string && data.streamUrl.size() >= 8 && data.streamUrl.size() <= 1024 && data.streamUrl.matches('^https?://.*')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSystemSnapshot(data) {
+      return data.keys().hasAll([
+          'authorId', 'totalStreams', 'activeStreams', 'vodMovies',
+          'vodSeries', 'vodYesilcam', 'vodTurkSinema', 'healthScore',
+          'summaryText', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'authorId', 'totalStreams', 'activeStreams', 'vodMovies',
+          'vodSeries', 'vodYesilcam', 'vodTurkSinema', 'healthScore',
+          'summaryText', 'createdAt'
+        ])
+        && data.authorId is string && isValidId(data.authorId)
+        && data.totalStreams is number && data.totalStreams >= 0
+        && data.activeStreams is number && data.activeStreams >= 0
+        && data.vodMovies is number && data.vodMovies >= 0
+        && data.vodSeries is number && data.vodSeries >= 0
+        && data.vodYesilcam is number && data.vodYesilcam >= 0
+        && data.vodTurkSinema is number && data.vodTurkSinema >= 0
+        && data.healthScore is number && data.healthScore >= 0 && data.healthScore <= 100
+        && data.summaryText is string && data.summaryText.size() >= 1 && data.summaryText.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminRole(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
+        && data.uid is string && data.uid == adminId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.grantedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    // Public-safe User Profile (strictly owner or admin read; zero self-escalation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && (incoming().role == 'user' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'role', 'updatedAt']))
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // Isolated Private PII & Notification Settings
+      match /private/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+        allow create: if isValidId(userId) && isValidId(profileId)
+          && isOwner(userId)
+          && isValidUserPrivateProfile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isValidId(userId) && isValidId(profileId)
+          && isValidUserPrivateProfile(incoming(), userId)
+          && (isOwner(userId) || isAdmin())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'whatsappWebhookUrl', 'preferredQuality', 'updatedAt'])
+          && parentUserExists(userId);
+
+        allow delete: if isValidId(userId) && isValidId(profileId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Saved M3U Playlist Filter Presets
+      match /playlists/{presetId} {
+        allow get: if isValidId(userId) && isValidId(presetId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+
+        allow create: if isValidId(userId) && isValidId(presetId)
+          && isOwner(userId)
+          && isValidUserPlaylistPreset(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isValidId(userId) && isValidId(presetId)
+          && isValidUserPlaylistPreset(incoming(), userId)
+          && (isOwner(userId) || isAdmin())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'filterType', 'qualityFilter', 'broadcasterFilter', 'updatedAt'])
+          && parentUserExists(userId);
+
+        allow delete: if isValidId(userId) && isValidId(presetId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Synced User Favorite Channels / VOD Streams
+      match /favorites/{favoriteId} {
+        allow get: if isValidId(userId) && isValidId(favoriteId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+
+        allow create: if isValidId(userId) && isValidId(favoriteId)
+          && isOwner(userId)
+          && isValidUserFavoriteStream(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if false;
+
+        allow delete: if isValidId(userId) && isValidId(favoriteId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // Admin System Snapshots
+    match /system_snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(snapshotId)
+        && isAdmin()
+        && isValidSystemSnapshot(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(snapshotId) && isAdmin();
+    }
+
+    // Admin Registry
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminRole(incoming(), adminId)
+        && incoming().grantedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+  }
+}

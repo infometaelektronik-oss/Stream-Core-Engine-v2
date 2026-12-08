@@ -1,0 +1,311 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public-safe user profile and role metadata for Core Stream Engine.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown in the console header."
+        },
+        "photoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512,
+          "description": "Optional avatar URL."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "Assigned authorization role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII and private notification preferences owned strictly by the user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified user email address."
+        },
+        "whatsappWebhookUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512,
+          "description": "Optional user-configured WhatsApp notification endpoint."
+        },
+        "preferredQuality": {
+          "type": "string",
+          "enum": ["all", "4K", "1080P", "720P"],
+          "description": "Default stream quality preference."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": ["uid", "email", "preferredQuality", "createdAt", "updatedAt"]
+    },
+    "UserPlaylistPreset": {
+      "title": "UserPlaylistPreset",
+      "description": "Saved M3U playlist filter preset owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Preset label."
+        },
+        "filterType": {
+          "type": "string",
+          "enum": ["all", "live_tv", "movie", "series", "yesilcam", "turk_sinema"],
+          "description": "Media type scope."
+        },
+        "qualityFilter": {
+          "type": "string",
+          "enum": ["all", "4K", "1080P", "720P"],
+          "description": "Minimum quality tier."
+        },
+        "broadcasterFilter": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Optional broadcaster filter (ATV, Show TV, Star TV, etc.)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "name", "filterType", "qualityFilter", "createdAt", "updatedAt"]
+    },
+    "UserFavoriteStream": {
+      "title": "UserFavoriteStream",
+      "description": "Bookmarked TV channel, movie, or series stream synced to the user's cloud profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase UID."
+        },
+        "streamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the stream in Core Stream Engine."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Stream title."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["live_tv", "movie", "series", "radio"],
+          "description": "Stream media category."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Channel or genre category."
+        },
+        "qualityTier": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "description": "Quality label (e.g., 1080P, 4K)."
+        },
+        "streamUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 1024,
+          "pattern": "^https?://",
+          "description": "Stream playback URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["ownerId", "streamId", "title", "mediaType", "category", "qualityTier", "streamUrl", "createdAt"]
+    },
+    "SystemSnapshot": {
+      "title": "SystemSnapshot",
+      "description": "Admin-synced Core Stream Engine health & stream distribution snapshot.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who synced the snapshot."
+        },
+        "totalStreams": {
+          "type": "number",
+          "description": "Total stream records in engine DB."
+        },
+        "activeStreams": {
+          "type": "number",
+          "description": "Active verified streams."
+        },
+        "vodMovies": {
+          "type": "number",
+          "description": "Active VOD movies."
+        },
+        "vodSeries": {
+          "type": "number",
+          "description": "Active VOD series episodes."
+        },
+        "vodYesilcam": {
+          "type": "number",
+          "description": "Active Yeşilçam films (1950-1989)."
+        },
+        "vodTurkSinema": {
+          "type": "number",
+          "description": "Active modern Turkish cinema films (1990-2026)."
+        },
+        "healthScore": {
+          "type": "number",
+          "description": "Consortium system health score (0-100)."
+        },
+        "summaryText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Concise consortium summary text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "authorId",
+        "totalStreams",
+        "activeStreams",
+        "vodMovies",
+        "vodSeries",
+        "vodYesilcam",
+        "vodTurkSinema",
+        "healthScore",
+        "summaryText",
+        "createdAt"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Explicit Firestore admin allowlist document keyed by UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin user UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified admin email."
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server grant timestamp."
+        }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public-safe user profile and immutable role boundary."
+    },
+    "/users/{userId}/private/{profileId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Isolated user PII (email, WhatsApp webhook preferences)."
+    },
+    "/users/{userId}/playlists/{presetId}": {
+      "schema": { "$ref": "#/entities/UserPlaylistPreset" },
+      "description": "User-saved M3U playlist filter presets."
+    },
+    "/users/{userId}/favorites/{favoriteId}": {
+      "schema": { "$ref": "#/entities/UserFavoriteStream" },
+      "description": "User-bookmarked channels, movies, and series."
+    },
+    "/system_snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/SystemSnapshot" },
+      "description": "Admin-only system health & consortium summary snapshots."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Authoritative admin registry keyed by UID."
+    }
+  }
+}

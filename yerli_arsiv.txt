@@ -1,0 +1,296 @@
+[KANALD] Başlık: Diziler
+Bağlantı: https://www.kanald.com.tr/diziler
+Tür: series
+
+[KANALD] Başlık: D-Shorts
+Bağlantı: https://www.kanald.com.tr/d-shorts-diziler/
+Tür: series
+
+[KANALD] Başlık: T&#xDC;M D&#x130;Z&#x130;LER
+Bağlantı: https://www.kanald.com.tr/diziler
+Tür: series
+
+[KANALD] Başlık: T&#xDC;M D&#x130;Z&#x130;LER
+Bağlantı: https://www.kanald.com.tr/diziler
+Tür: series
+
+[KANALD] Başlık: D SHORTS
+Bağlantı: https://www.kanald.com.tr/d-shorts-diziler/
+Tür: series
+
+[KANALD] Başlık: Giriş Yap
+Bağlantı: https://www.kanald.com.tr/account/login?returnUrl=%2Fdiziler
+Tür: series
+
+[KANALD] Başlık: TÜMÜNÜ GÖR
+Bağlantı: https://www.kanald.com.tr/diziler/arsiv
+Tür: series
+
+[KANALD] Başlık: D&#x130;Z&#x130;LER
+Bağlantı: https://www.kanald.com.tr/diziler
+Tür: series
+
+[KANALD] Başlık: &#x130;ZLEY&#x130;C&#x130; TEMS&#x130;LC&#x130;S&#x130;
+Bağlantı: https://www.kanald.com.tr/izleyici-temsilcisi
+Tür: movie
+
+[KANALD] Başlık: HATA BİLDİR
+Bağlantı: https://ticket.subservis.com/?site=kanald&amp;referrer=http%3A%2F%2Fwww.kanald.com.tr%2Fdiziler%3Fpage%3D1
+Tür: series
+
+[KANALD] Başlık: Eski Diziler
+Bağlantı: https://www.kanald.com.tr/diziler/arsiv
+Tür: series
+
+[KANALD] Başlık: Dizi Fragmanlar&#x131;
+Bağlantı: https://www.kanald.com.tr/dizi-fragmanlari
+Tür: series
+
+[KANALD] Başlık: Yeni Diziler
+Bağlantı: https://www.kanald.com.tr/diziler
+Tür: series
+
+[SHOWTV] Başlık: Diziler
+Bağlantı: /diziler
+Tür: series
+
+[SHOWTV] Başlık: Sevdan Bir Ateş
+                                                                                    
+                                                                                                    YENİ BÖLÜM
+                                                                                                    YARIN 20.00
+Bağlantı: /dizi/tanitim/sevdan-bir-ates/3087
+Tür: series
+
+[SHOWTV] Başlık: Kızılcık Şerbeti
+                                                                                    
+                                                                                                    YENİ BÖLÜM
+                                                                                                    CUMA 20.00
+Bağlantı: /dizi/tanitim/kizilcik-serbeti/2875
+Tür: series
+
+[SHOWTV] Başlık: Muhtemel Aşk
+                                                                                    
+                                                                                                    YENİ BÖLÜM
+                                                                                                    PERŞEMBE  20.00
+Bağlantı: /dizi/tanitim/muhtemel-ask/3072
+Tür: series
+
+[SHOWTV] Başlık: Menekşe
+                                                                                    
+                                                                                                    YENİ DİZİ
+                                                                                                    YAKINDA
+Bağlantı: /dizi/tanitim/menekse/3111
+Tür: series
+
+[SHOWTV] Başlık: Tüm Diziler
+Bağlantı: /diziler
+Tür: series
+
+[SHOWTV] Başlık: Arşivdeki Diziler
+Bağlantı: /diziler/arsivdeki-diziler
+Tür: series
+
+[SHOWTV] Başlık: Sevdan Bir Ateş 9. Bölüm Fotoğrafları
+Bağlantı: /show-tv-dizi/galeri/507890-sevdan-bir-ates-9-bolum-fotograflari
+Tür: series
+
+[SHOWTV] Başlık: Sevdan Bir Ateş 9. Bölüm 2. Fragmanı
+Bağlantı: /dizi/fragman/sevdan-bir-ates-9-bolum-2-fragmani/135786
+Tür: series
+
+[SHOWTV] Başlık: Muhtemel Aşk 20. Bölüm 2. Fragmanı
+Bağlantı: /dizi/fragman/muhtemel-ask-20-bolum-2-fragmani/135726
+Tür: series
+
+[SHOWTV] Başlık: Sevdan Bir Ateş 9. Bölüm Fragmanı
+Bağlantı: /dizi/fragman/sevdan-bir-ates-9-bolum-fragmani/135715
+Tür: series
+
+[SHOWTV] Başlık: Kızılcık Şerbeti 145. Bölüm Fotoğrafları
+Bağlantı: /show-tv-dizi/galeri/507880-kizilcik-serbeti-145-bolum-fotograflari
+Tür: series
+
+[SHOWTV] Başlık: Sevdan Bir Ateş 8. Bölüm
+Bağlantı: /dizi/tum_bolumler/sevdan-bir-ates-sezon-1-bolum-8-izle/135714
+Tür: series
+
+[SHOWTV] Başlık: Kızılcık Şerbeti 145. Bölüm 3. Fragmanı
+Bağlantı: /dizi/fragman/kizilcik-serbeti-145-bolum-3-fragmani/135698
+Tür: series
+
+[SHOWTV] Başlık: Kızılcık Şerbeti 145. Bölüm 2. Fragmanı
+Bağlantı: /dizi/fragman/kizilcik-serbeti-145-bolum-2-fragmani/135668
+Tür: series
+
+[SHOWTV] Başlık: Muhtemel Aşk 20. Bölüm Fragmanı
+Bağlantı: /dizi/fragman/muhtemel-ask-20-bolum-fragmani/135654
+Tür: series
+
+[SHOWTV] Başlık: Kızılcık Şerbeti 145. Bölüm Fragmanı
+Bağlantı: /dizi/fragman/kizilcik-serbeti-145-bolum-fragmani/135618
+Tür: series
+
+[SHOWTV] Başlık: Menekşe yakında Show TV&#039;de başlıyor!
+Bağlantı: /dizi/fragman/menekse-yakinda-show-tvde-basliyor/135600
+Tür: series
+
+[SHOWTV] Başlık: Muhtemel Aşk 19. Bölüm
+Bağlantı: /dizi/tum_bolumler/muhtemel-ask-sezon-1-bolum-19-izle/135580
+Tür: series
+
+[SHOWTV] Başlık: Muhtemel Aşk 20. Bölüm 1. Ön İzlemesi
+Bağlantı: /dizi/sahne/muhtemel-ask-20-bolum-1-on-izlemesi/135581
+Tür: series
+
+[SHOWTV] Başlık: Kızılcık Şerbeti 144. Bölüm
+Bağlantı: /dizi/tum_bolumler/kizilcik-serbeti-sezon-5-bolum-144-izle/135617
+Tür: series
+
+[SHOWTV] Başlık: Show TV&#039;nin yeni dizisi Menekşe sete çıktı!
+Bağlantı: /guncel/haber/3921670-show-tv-nin-yeni-dizisi-menekse-sete-cikti
+Tür: series
+
+[SHOWTV] Başlık: Show TV ekranlarında yeni bir günlük dizi başlıyor; Menekşe!
+Bağlantı: /guncel/haber/3920189-show-tv-ekranlarinda-yeni-bir-gunluk-dizi-basliyor-menekse
+Tür: series
+
+[SHOWTV] Başlık: Tümü
+Bağlantı: /diziler
+Tür: series
+
+[SHOWTV] Başlık: Dram
+Bağlantı: /diziler/dram
+Tür: series
+
+[SHOWTV] Başlık: Romantik
+Bağlantı: /diziler/romantik
+Tür: series
+
+[SHOWTV] Başlık: Komedi
+Bağlantı: /diziler/komedi
+Tür: series
+
+[SHOWTV] Başlık: Romantik Komedi
+Bağlantı: /diziler/romantik-komedi
+Tür: series
+
+[SHOWTV] Başlık: Aile
+Bağlantı: /diziler/aile
+Tür: series
+
+[SHOWTV] Başlık: Aksiyon
+Bağlantı: /diziler/aksiyon
+Tür: series
+
+[SHOWTV] Başlık: Polisiye / Suç
+Bağlantı: /diziler/polisiye-suc
+Tür: series
+
+[SHOWTV] Başlık: Gerilim
+Bağlantı: /diziler/gerilim
+Tür: series
+
+[SHOWTV] Başlık: Tarihi / Dönem
+Bağlantı: /diziler/tarihi-donem
+Tür: series
+
+[SHOWTV] Başlık: Gençlik
+Bağlantı: /diziler/genclik
+Tür: series
+
+[SHOWTV] Başlık: Fantastik
+Bağlantı: /diziler/fantastik
+Tür: series
+
+[SHOWTV] Başlık: Macera
+Bağlantı: /diziler/macera
+Tür: series
+
+[SHOWTV] Başlık: Son Bölüm
+Bağlantı: /dizi/tum_bolumler/sevdan-bir-ates-sezon-1-bolum-8-izle/135714
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/sevdan-bir-ates/3087
+Tür: series
+
+[SHOWTV] Başlık: Son Bölüm
+Bağlantı: /dizi/tum_bolumler/kizilcik-serbeti-sezon-5-bolum-144-izle/135617
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/kizilcik-serbeti/2875
+Tür: series
+
+[SHOWTV] Başlık: Son Bölüm
+Bağlantı: /dizi/tum_bolumler/muhtemel-ask-sezon-1-bolum-19-izle/135580
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/muhtemel-ask/3072
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/menekse/3111
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/veliaht/3003
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/bahar/2941
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/cukur/2076
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/icerde/1681
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/siyah-kalp/2974
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/delikanli/3061
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/deha/2975
+Tür: series
+
+[SHOWTV] Başlık: Detaylar
+Bağlantı: /dizi/tanitim/sandik-kokusu/2934
+Tür: series
+
+[SHOWTV] Başlık: Sevdan Bir Ateş
+Bağlantı: /dizi/tanitim/sevdan-bir-ates/3087
+Tür: series
+
+[SHOWTV] Başlık: Kızılcık Şerbeti
+Bağlantı: /dizi/tanitim/kizilcik-serbeti/2875
+Tür: series
+
+[SHOWTV] Başlık: Muhtemel Aşk
+Bağlantı: /dizi/tanitim/muhtemel-ask/3072
+Tür: series
+
+[SHOWTV] Başlık: Menekşe
+Bağlantı: /dizi/tanitim/menekse/3111
+Tür: series
+
+[SHOWTV] Başlık: Sizlere Sorduk
+Bağlantı: /sizlere-sorduk
+Tür: movie
+
+[SHOWTV] Başlık: İzleyici Temsilcisi
+Bağlantı: /izleyici-temsilcisi
+Tür: movie
+
+[SHOWTV] Başlık: Diziler
+Bağlantı: /diziler
+Tür: series
+

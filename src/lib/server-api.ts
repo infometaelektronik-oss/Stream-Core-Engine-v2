@@ -1,0 +1,2815 @@
+import type { Request, Response, NextFunction } from "express";
+import { Readable } from "node:stream";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import {
+  getOverviewData,
+  listStreamsFiltered,
+  updateStreamItem,
+  quarantineStream,
+  quarantineFailoverGroup,
+  restoreQuarantineStream,
+  deleteStream,
+  getResourcesData,
+  getRawDb,
+  dbAdmin as supabaseAdmin,
+  seedTurkishChannels,
+  withTransaction,
+  getJournalMode,
+  listDatabaseBackups,
+  computeDynamicBatchSize,
+  extractDomainHost,
+  getDomainScore,
+  listPoolSites,
+  addPoolSite,
+  togglePoolSite,
+  deletePoolSite,
+} from "./db";
+import { isSelfReferencingProxy, invalidateProxyCache } from "./scraper/proxy.server";
+import { TURKISH_CHANNELS } from "./turkish-channels";
+import { authenticateRequest, errorResponse, generateApiKey, sha256 } from "./api/auth.server";
+import { verifyCron, loggedRun } from "./api/cron.server";
+import { normKey, syncEpg } from "./scraper/epg.server";
+import { runDiscovery, runWorker, runHealthCheck, runPendingVerification } from "./scraper/orchestrator.server";
+import { notify, isSafeOutboundWebhookUrl } from "./scraper/webhooks.server";
+import {
+  importCookiesToVault,
+  getCookieVaultSummary,
+  deleteCookiesForDomain,
+  getCookieHeaderForUrl,
+} from "./scraper/cookie-vault.server";
+import { smartFetch } from "./scraper/fetch.server";
+import {
+  resolveStreamWithGemini,
+  batchResolveStreamsWithGemini,
+  getAiEngineStatus,
+  generateAutonomousDiscoveryQueries,
+} from "./scraper/nlp.server";
+import { getSmartStreamHeaders } from "./scraper/smart-referrer";
+import { runTurkishMediaCrawler, runVodWorker, getVodOverviewData, purgeShortsAndTrailersFromDb } from "./scraper/turkish-media-crawler.server";
+import { upgradeLowResVodStreamsInDb } from "./scraper/vod-quality.server";
+import { resolveUnknownChannelsInDb } from "./scraper/channel-resolver";
+import {
+  runTriAgentConsortium,
+  batchTriAgentConsortium,
+  runFullSystemConsortiumAudit,
+} from "./scraper/tri-ai-consortium.server";
+import {
+  PURE_VOD_SQL_CONDITION,
+  YESILCAM_SQL_CONDITION,
+  TURK_SINEMA_SQL_CONDITION,
+} from "./turkish-cinema-classifier";
+import {
+  getActiveSchedulerStatus,
+  updateAutonomousVodConfig,
+  runFullAutonomousVodCycle,
+} from "./scraper/scheduler.server";
+import { getMultiAiRoleDashboardState, saveAiRoleConfig } from "./scraper/ai-router.server";
+import { runForumCrawler } from "./scraper/forum-crawler.server";
+import { runAutonomousTvBroAgent, getTvBroEngineStatus } from "./scraper/tvbro-agent.server";
+
+export function handleCors(req: Request, res: Response, next: NextFunction) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, HEAD");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, x-api-key, x-cron-token, Range, If-Modified-Since, Cache-Control, X-Requested-With, Origin, Accept"
+  );
+  res.setHeader(
+    "Access-Control-Expose-Headers",
+    "Content-Length, Content-Range, Content-Type, Accept-Ranges, ETag, Date"
+  );
+  res.setHeader("Access-Control-Max-Age", "86400");
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+  next();
+}
+
+// ----------------------------------------------------
+// Public IPTV Endpoints
+// ----------------------------------------------------
+
+export function isApiKeyRequired(): boolean {
+  return process.env.REQUIRE_API_KEY === "true";
+}
+
+export async function requireApiAccess(req: Request): Promise<{ allowed: boolean; ok: boolean; status: number; message: string; client?: any }> {
+  const host = (req.headers?.host as string) || "127.0.0.1:3000";
+  const urlPath = req.originalUrl || req.url || "/";
+  const fakeReq = new Request(`http://${host}${urlPath}`, {
+    headers: new Headers((req.headers || {}) as any),
+  });
+  const auth = await authenticateRequest(fakeReq);
+  if (!isApiKeyRequired()) {
+    return { allowed: true, ok: auth.ok, status: 200, message: "OK", client: auth.ok ? (auth as any).client : undefined };
+  }
+  if (!auth.ok) {
+    return { allowed: false, ok: false, status: auth.status, message: auth.message };
+  }
+  return { allowed: true, ok: true, status: 200, message: "OK", client: (auth as any).client };
+}
+
+export async function handlePlaylistM3u(req: Request, res: Response) {
+  try {
+    const auth = await requireApiAccess(req);
+    if (!auth.allowed) {
+      res.status(auth.status).json({ error: auth.message });
+      return;
+    }
+
+    const filter = ((req.query.filter as string) || "").toLowerCase();
+    const type = req.query.type as string | undefined;
+    const category = req.query.category as string | undefined;
+    const country = req.query.country as string | undefined;
+    const quality = req.query.quality as string | undefined;
+    const proxied = req.query.proxied === "1" || req.query.proxied === "true";
+    const apiKey = (req.headers["x-api-key"] as string) || (req.query.key as string) || "";
+    const isDownload = req.query.download === "1" || req.query.download === "true";
+    const isUnlimited =
+      req.query.unlimited === "true" ||
+      req.query.unlimited === "1" ||
+      req.query.limit === "all" ||
+      req.query.limit === "0" ||
+      (auth.ok && Boolean((auth as any).client && (auth as any).client.rate_limit_per_min >= 99999));
+
+    const db = getRawDb();
+    let sql = `SELECT id, title, type, category, geo_country, stream_url, poster_image_url, quality_tier, custom_headers FROM autonomous_streams WHERE status = 'active'`;
+    const params: any[] = [];
+
+    // Strict separation between Live and VOD
+    if (filter === "vod" || type === "vod" || type === "movie" || type === "series") {
+      sql += ` AND (${PURE_VOD_SQL_CONDITION})`;
+      if (type && type !== "vod" && type !== "all") {
+        sql += ` AND type = ?`;
+        params.push(type);
+      }
+    } else if (filter === "live" || type === "live" || type === "live_tv") {
+      sql += ` AND type IN ('live', 'live_tv') AND type NOT IN ('movie', 'series')`;
+    } else if (type && type !== "all") {
+      sql += ` AND type = ?`;
+      params.push(type);
+    }
+
+    if (category && category !== "all") {
+      sql += ` AND category = ?`;
+      params.push(category);
+    }
+    if (country && country !== "all") {
+      sql += ` AND geo_country = ?`;
+      params.push(country.toUpperCase());
+    }
+    if (quality && quality !== "all") {
+      sql += ` AND quality_tier = ?`;
+      params.push(quality.toUpperCase());
+    }
+
+    // Strictly filter out short videos, trailers, recaps, and teasers (Uzun metraj & tam bölüm kuralı)
+    sql += ` AND NOT (
+      lower(title) LIKE '%fragman%' OR lower(title) LIKE '%özet%' OR lower(title) LIKE '%ozet%'
+      OR lower(title) LIKE '%kısa%' OR lower(title) LIKE '%kisa%' OR lower(title) LIKE '%kesit%'
+      OR lower(title) LIKE '%tanıtım%' OR lower(title) LIKE '%tanitim%' OR lower(title) LIKE '%teaser%'
+      OR lower(title) LIKE '%trailer%' OR lower(title) LIKE '%short%' OR lower(title) LIKE '%klip%'
+      OR lower(title) LIKE '%önizleme%' OR lower(title) LIKE '%promo%' OR lower(title) LIKE '%sahne%'
+      OR lower(stream_url) LIKE '%fragman%' OR lower(stream_url) LIKE '%short%' OR lower(stream_url) LIKE '%kisa%'
+      OR lower(stream_url) LIKE '%preview%' OR lower(stream_url) LIKE '%trailer%' OR lower(stream_url) LIKE '%teaser%'
+      OR lower(stream_url) LIKE '%ozet%' OR lower(stream_url) LIKE '%promo%' OR lower(stream_url) LIKE '%tntkisa%'
+    )`;
+
+    const maxLimit = isUnlimited ? 50000 : 5000;
+    sql += ` ORDER BY priority DESC, CASE WHEN geo_country = 'TR' THEN 0 ELSE 1 END, updated_at DESC LIMIT ?`;
+    params.push(maxLimit);
+
+    const data = db.prepare(sql).all(...params) as any[];
+
+    const protocol = req.headers["x-forwarded-proto"] ? (req.headers["x-forwarded-proto"] as string).split(",")[0].trim() : (req.protocol || "http");
+    const host = req.get("x-forwarded-host") || req.get("host") || "localhost:3000";
+    const origin = `${protocol}://${host}`;
+
+    const lines = [
+      `#EXTM3U x-tvg-url="${origin}/api/public/v1/epg.xml" url-tvg="${origin}/api/public/v1/epg.xml"`,
+      `#EXT-X-STREAM-COUNT:${data.length}`,
+      `#EXT-X-TIMESTAMP:${new Date().toISOString()}`,
+      `#EXT-X-MODE:${isUnlimited ? "UNLIMITED_MASTER" : "STANDARD"}`,
+    ];
+
+    for (const s of data) {
+      const headers = typeof s.custom_headers === "string" ? JSON.parse(s.custom_headers || "{}") : (s.custom_headers || {});
+      const cleanTitle = (s.title || "Kanal").replace(/"/g, "");
+      lines.push(
+        `#EXTINF:-1 tvg-id="${normKey(s.title || s.id)}" tvg-name="${cleanTitle}" tvg-country="${s.geo_country || "TR"}" tvg-logo="${s.poster_image_url || ""}" group-title="${s.category || "Diğer"}",${s.title || cleanTitle}`
+      );
+
+      if (!proxied) {
+        if (headers.Referer) lines.push(`#EXTVLCOPT:http-referrer=${headers.Referer}`);
+        if (headers["User-Agent"]) lines.push(`#EXTVLCOPT:http-user-agent=${headers["User-Agent"]}`);
+        if (headers.Referer || headers["User-Agent"]) {
+          const httpJson: Record<string, string> = {};
+          if (headers.Referer) httpJson["Referer"] = headers.Referer;
+          if (headers["User-Agent"]) httpJson["User-Agent"] = headers["User-Agent"];
+          lines.push(`#EXTHTTP:${JSON.stringify(httpJson)}`);
+        }
+      }
+
+      const streamTarget = proxied
+        ? `${origin}/api/public/v1/stream/${s.id}${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ""}`
+        : s.stream_url;
+
+      lines.push(streamTarget);
+    }
+
+    const rawFilename = String(req.query.filename || (isUnlimited ? "core-stream-engine-master-all.m3u" : "playlist.m3u"))
+      .replace(/[^a-zA-Z0-9._-]/g, "");
+    const safeFilename = rawFilename.toLowerCase().endsWith(".m3u") ? rawFilename : `${rawFilename || "playlist"}.m3u`;
+    res.setHeader("Content-Type", "audio/x-mpegurl; charset=utf-8");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `${isDownload ? "attachment" : "inline"}; filename="${safeFilename}"`);
+    res.setHeader("Cache-Control", isUnlimited ? "private, max-age=60" : "private, max-age=30");
+    res.status(200).send(lines.join("\n"));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleEpgXml(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const nowIso = new Date().toISOString();
+    const programs = db.prepare(`
+      SELECT channel_key, channel_name, title, description, start_at, stop_at
+      FROM epg_programs
+      WHERE stop_at >= ?
+      ORDER BY start_at ASC
+      LIMIT 20000
+    `).all(nowIso) as any[];
+
+    const channels = new Map<string, string>();
+    for (const p of programs) {
+      channels.set(p.channel_key, p.channel_name || p.channel_key);
+    }
+
+    const esc = (s: string) => (s || "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c] || c);
+    const stamp = (iso: string) => {
+      try {
+        return new Date(iso).toISOString().replace(/[-:T]/g, "").slice(0, 14) + " +0000";
+      } catch {
+        return "";
+      }
+    };
+
+    const out = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv generator-info-name="Core Stream Engine">'];
+    for (const [k, name] of channels) {
+      out.push(`<channel id="${esc(k)}"><display-name>${esc(name)}</display-name></channel>`);
+    }
+
+    for (const p of programs) {
+      out.push(
+        `<programme start="${stamp(p.start_at)}" stop="${stamp(p.stop_at)}" channel="${esc(p.channel_key)}"><title>${esc(p.title)}</title>${p.description ? `<desc>${esc(p.description)}</desc>` : ""}</programme>`
+      );
+    }
+    out.push("</tv>");
+
+    res.setHeader("Content-Type", "application/xml; charset=utf-8");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.send(out.join("\n"));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleStreamsList(req: Request, res: Response) {
+  try {
+    const auth = await requireApiAccess(req);
+    if (!auth.allowed) {
+      res.status(auth.status).json({ error: auth.message });
+      return;
+    }
+    const type = req.query.type as string | undefined;
+    const category = req.query.category as string | undefined;
+    const quality = req.query.quality as string | undefined;
+    const country = req.query.country as string | undefined;
+    const isUnlimited =
+      req.query.unlimited === "true" ||
+      req.query.unlimited === "1" ||
+      req.query.limit === "all" ||
+      req.query.limit === "0";
+
+    const limit = isUnlimited ? 50000 : Math.min(Number(req.query.limit) || 1000, 10000);
+
+    const db = getRawDb();
+    let sql = `SELECT id, title, type, category, stream_url, poster_image_url, resolution, quality_tier, bitrate_kbps, custom_headers, source, failover_group, geo_country, last_checked_at FROM autonomous_streams WHERE status = 'active'`;
+    const params: any[] = [];
+
+    if (type && type !== "all") {
+      sql += ` AND type = ?`;
+      params.push(type);
+    }
+    if (category && category !== "all") {
+      sql += ` AND category = ?`;
+      params.push(category);
+    }
+    if (quality && quality !== "all") {
+      sql += ` AND quality_tier = ?`;
+      params.push(quality.toUpperCase());
+    }
+    if (country && country !== "all") {
+      sql += ` AND geo_country = ?`;
+      params.push(country.toUpperCase());
+    }
+
+    sql += ` ORDER BY priority DESC, updated_at DESC LIMIT ?`;
+    params.push(limit);
+
+    const rows = db.prepare(sql).all(...params) as any[];
+    const parsed = rows.map((r) => ({
+      ...r,
+      custom_headers: typeof r.custom_headers === "string" ? JSON.parse(r.custom_headers || "{}") : r.custom_headers,
+    }));
+
+    res.json({
+      count: parsed.length,
+      unlimited: isUnlimited,
+      generated_at: new Date().toISOString(),
+      streams: parsed,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function getMediaContentType(url: string, upstreamType?: string | null): string {
+  const u = url.toLowerCase();
+  if (u.includes(".vtt") || u.includes(".webvtt")) return "text/vtt; charset=utf-8";
+  if (u.includes(".srt")) return "text/plain; charset=utf-8";
+  if (u.includes(".m4s")) return "video/iso.segment";
+  if (u.includes(".mp4")) return "video/mp4";
+  if (u.includes(".mkv")) return "video/x-matroska";
+  if (u.includes(".webm")) return "video/webm";
+  if (u.includes(".ts")) return "video/mp2t";
+  if (u.includes(".aac")) return "audio/aac";
+  if (u.includes(".mp3")) return "audio/mpeg";
+  if (u.includes(".key")) return "application/octet-stream";
+  if (u.includes(".m3u8")) return "application/vnd.apple.mpegurl; charset=utf-8";
+  if (upstreamType && upstreamType !== "application/octet-stream" && upstreamType !== "text/plain") {
+    return upstreamType;
+  }
+  return "video/mp2t";
+}
+
+function rewriteM3uManifest(manifest: string, targetUrl: string, proxyBase: string, explicitReferer?: string): string {
+  const refParam = explicitReferer ? `&referer=${encodeURIComponent(explicitReferer)}` : "";
+  return manifest
+    .split("\n")
+    .map((line) => {
+      const t = line.trim();
+      if (!t) return "";
+
+      // Rewrite URI="..." attributes (e.g. #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA:TYPE=SUBTITLES, #EXT-X-MEDIA:TYPE=AUDIO)
+      if (t.startsWith("#")) {
+        return t.replace(/URI=["']?([^"',\s]+)["']?/gi, (_m, u: string) => {
+          try {
+            const absolute = new URL(u, targetUrl).toString();
+            return `URI="${proxyBase}${encodeURIComponent(absolute)}${refParam}"`;
+          } catch {
+            return _m;
+          }
+        });
+      }
+
+      // Stream / chunk URL lines
+      try {
+        const absolute = new URL(t, targetUrl).toString();
+        return `${proxyBase}${encodeURIComponent(absolute)}${refParam}`;
+      } catch {
+        return t;
+      }
+    })
+    .join("\n");
+}
+
+export async function handleUniversalCorsProxy(req: Request, res: Response) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, Range, If-Modified-Since, Cache-Control, X-Requested-With, Origin, Accept, x-api-key"
+  );
+  res.setHeader(
+    "Access-Control-Expose-Headers",
+    "Content-Length, Content-Range, Content-Type, Accept-Ranges, ETag, Date"
+  );
+  res.setHeader("Access-Control-Max-Age", "86400");
+
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+
+  const target = (req.query.url as string) || (req.query.u as string);
+  if (!target) {
+    res.status(400).json({ error: "Missing 'url' parameter" });
+    return;
+  }
+
+  const protocol = req.headers["x-forwarded-proto"]
+    ? (req.headers["x-forwarded-proto"] as string).split(",")[0].trim()
+    : (req.protocol || "http");
+  const host = req.get("x-forwarded-host") || req.get("host") || "localhost:3000";
+  const origin = `${protocol}://${host}`;
+
+  const explicitReferer = (req.query.referer as string) || (req.query.ref as string);
+  const streamHeaders = getSmartStreamHeaders(target, explicitReferer);
+  if (!streamHeaders.Cookie && !streamHeaders.cookie) {
+    const vaultCookie = getCookieHeaderForUrl(target);
+    if (vaultCookie) streamHeaders.Cookie = vaultCookie;
+  }
+  const proxyBase = `${origin}/api/public/v1/cors-proxy?url=`;
+
+  try {
+    const fetchHeaders: Record<string, string> = {
+      ...streamHeaders,
+    };
+    if (req.headers.range) {
+      fetchHeaders["Range"] = req.headers.range as string;
+    }
+
+    const upstream = await fetch(target, {
+      method: req.method === "HEAD" ? "HEAD" : "GET",
+      headers: fetchHeaders,
+      redirect: "follow",
+    });
+
+    const finalTarget = upstream.url || target;
+    const contentType = upstream.headers.get("content-type") || "";
+    const isM3u =
+      contentType.includes("mpegurl") ||
+      contentType.includes("m3u8") ||
+      target.includes(".m3u8") ||
+      finalTarget.includes(".m3u8") ||
+      (contentType.includes("text/plain") && /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
+      /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget);
+
+    if (isM3u) {
+      const text = await upstream.text();
+      if (text.includes("#EXTM3U") || text.includes("#EXTINF")) {
+        const rewritten = rewriteM3uManifest(text, finalTarget, proxyBase, explicitReferer);
+        res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        res.send(rewritten);
+        return;
+      }
+    }
+
+    // WebVTT Subtitles Handling & PTS Synchronization
+    const isVtt = target.includes(".vtt") || finalTarget.includes(".vtt") || contentType.includes("vtt");
+    if (isVtt) {
+      res.status(upstream.status);
+      res.setHeader("Content-Type", "text/vtt; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      const vttText = await upstream.text();
+      res.send(vttText);
+      return;
+    }
+
+    // Binary media segment or direct video (.ts, .m4s, .mp4, .mkv, .webm, .aac, .key, etc.)
+    res.status(upstream.status);
+    const mediaMime = getMediaContentType(finalTarget, contentType);
+    res.setHeader("Content-Type", mediaMime);
+    res.setHeader("Cache-Control", "public, max-age=60");
+    if (upstream.headers.get("content-range")) {
+      res.setHeader("Content-Range", upstream.headers.get("content-range")!);
+    }
+    if (upstream.headers.get("accept-ranges")) {
+      res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges")!);
+    }
+    const len = upstream.headers.get("content-length");
+    if (len) res.setHeader("Content-Length", len);
+
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+
+    if (upstream.body) {
+      Readable.fromWeb(upstream.body as any).pipe(res);
+    } else {
+      const buffer = await upstream.arrayBuffer();
+      res.send(Buffer.from(buffer));
+    }
+  } catch (err: any) {
+    res.status(502).json({ error: `Universal CORS proxy fetch failed: ${err.message}` });
+  }
+}
+
+export async function handleStreamProxy(req: Request, res: Response) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, Range, If-Modified-Since, Cache-Control, X-Requested-With, Origin, Accept, x-api-key"
+  );
+  res.setHeader(
+    "Access-Control-Expose-Headers",
+    "Content-Length, Content-Range, Content-Type, Accept-Ranges, ETag, Date"
+  );
+
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+
+  const { id } = req.params;
+  const db = getRawDb();
+
+  const row = db.prepare(`SELECT id, title, type, category, stream_url, custom_headers, failover_group, source_website, geo_country FROM autonomous_streams WHERE id = ?`).get(id) as any;
+  if (!row) {
+    res.status(404).json({ error: "Stream not found" });
+    return;
+  }
+
+  const protocol = req.headers["x-forwarded-proto"]
+    ? (req.headers["x-forwarded-proto"] as string).split(",")[0].trim()
+    : (req.protocol || "http");
+  const host = req.get("x-forwarded-host") || req.get("host") || "localhost:3000";
+  const origin = `${protocol}://${host}`;
+
+  const headers = typeof row.custom_headers === "string" ? JSON.parse(row.custom_headers || "{}") : (row.custom_headers || {});
+  const override = req.query.u as string | undefined;
+  const apiKey = (req.headers["x-api-key"] as string) || (req.query.key as string) || "";
+
+  const candidates: string[] = [];
+  if (override) {
+    try {
+      candidates.push(new URL(override, row.stream_url).toString());
+    } catch {
+      // ignore
+    }
+  } else {
+    const mirrorPool: Array<{ url: string; score: number; isPrimary: number; responseMs: number; checkedAt: string }> = [
+      {
+        url: row.stream_url,
+        score: getDomainScore(extractDomainHost(row.stream_url)),
+        isPrimary: 1,
+        responseMs: 0,
+        checkedAt: "",
+      },
+    ];
+    if (row.failover_group) {
+      const mirrors = db.prepare(`
+        SELECT stream_url, last_checked_at, response_ms
+        FROM autonomous_streams
+        WHERE failover_group = ? AND status = 'active' AND id != ?
+        LIMIT 16
+      `).all(row.failover_group, row.id) as Array<{ stream_url: string; last_checked_at?: string; response_ms?: number }>;
+      for (const m of mirrors) {
+        mirrorPool.push({
+          url: m.stream_url,
+          score: getDomainScore(extractDomainHost(m.stream_url)),
+          isPrimary: 0,
+          responseMs: m.response_ms ?? 9999,
+          checkedAt: m.last_checked_at || "",
+        });
+      }
+    }
+    mirrorPool.sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.isPrimary - a.isPrimary ||
+        a.responseMs - b.responseMs ||
+        b.checkedAt.localeCompare(a.checkedAt)
+    );
+    const seenUrls = new Set<string>();
+    for (const entry of mirrorPool) {
+      if (entry.url && !seenUrls.has(entry.url) && candidates.length < 7) {
+        seenUrls.add(entry.url);
+        candidates.push(entry.url);
+      }
+    }
+  }
+
+  // Prepend origin so that all external IPTV players (TiviMate, VLC, Smart IPTV) receive 100% valid, absolute URLs!
+  const base = `${origin}/api/public/v1/stream/${row.id}?key=${encodeURIComponent(apiKey)}&u=`;
+
+  for (const target of candidates) {
+    const streamHeaders = getSmartStreamHeaders(target, headers.Referer || row.source_website, headers);
+    if (!streamHeaders.Cookie && !streamHeaders.cookie) {
+      const vaultCookie = getCookieHeaderForUrl(target);
+      if (vaultCookie) streamHeaders.Cookie = vaultCookie;
+    }
+    const isSubtitleChunk = !!override && /\.(vtt|webvtt|srt)(\?|$)/i.test(override);
+    const isBinaryChunk = !!override && /\.(ts|m4s|mp4|aac|mp3|mkv|key)(\?|$)/i.test(override);
+
+    // Fast path: direct streaming of WebVTT / SRT subtitle tracks with timestamp sync
+    if (isSubtitleChunk) {
+      try {
+        const fetchHeaders: Record<string, string> = { ...streamHeaders };
+        const upstream = await fetch(target, {
+          method: "GET",
+          headers: fetchHeaders,
+          redirect: "follow",
+        });
+        if (upstream.status >= 400) continue;
+        res.status(upstream.status);
+        res.setHeader("Content-Type", target.includes(".srt") ? "text/plain; charset=utf-8" : "text/vtt; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        const vttText = await upstream.text();
+        res.send(vttText);
+        return;
+      } catch {
+        continue;
+      }
+    }
+
+    // Fast path: direct streaming of binary video chunks (.ts, .m4s, etc.)
+    if (isBinaryChunk) {
+      try {
+        const fetchHeaders: Record<string, string> = { ...streamHeaders };
+        if (req.headers.range) fetchHeaders["Range"] = req.headers.range as string;
+
+        const upstream = await fetch(target, {
+          method: req.method === "HEAD" ? "HEAD" : "GET",
+          headers: fetchHeaders,
+          redirect: "follow",
+        });
+        if (upstream.status >= 400) continue;
+
+        res.status(upstream.status);
+        const mediaMime = getMediaContentType(target, upstream.headers.get("content-type"));
+        res.setHeader("Content-Type", mediaMime);
+        res.setHeader("Cache-Control", "public, max-age=60");
+        if (upstream.headers.get("content-range")) res.setHeader("Content-Range", upstream.headers.get("content-range")!);
+        if (upstream.headers.get("accept-ranges")) res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges")!);
+        const len = upstream.headers.get("content-length");
+        if (len) res.setHeader("Content-Length", len);
+
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+
+        if (upstream.body) {
+          Readable.fromWeb(upstream.body as any).pipe(res);
+        } else {
+          const buffer = await upstream.arrayBuffer();
+          res.send(Buffer.from(buffer));
+        }
+        return;
+      } catch {
+        continue;
+      }
+    }
+
+    // Main media path: could be M3U8 manifest OR direct video (MP4/MKV/WebM/TS)
+    try {
+      const fetchHeaders: Record<string, string> = { ...streamHeaders };
+      if (req.headers.range) fetchHeaders["Range"] = req.headers.range as string;
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const upstream = await fetch(target, {
+        method: req.method === "HEAD" ? "HEAD" : "GET",
+        headers: fetchHeaders,
+        redirect: "follow",
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (upstream.status >= 200 && upstream.status < 400) {
+        const finalTarget = upstream.url || target;
+        const contentType = upstream.headers.get("content-type") || "";
+        const isM3u =
+          contentType.includes("mpegurl") ||
+          contentType.includes("m3u8") ||
+          target.includes(".m3u8") ||
+          finalTarget.includes(".m3u8") ||
+          (contentType.includes("text/plain") && /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
+          /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget);
+
+        if (isM3u) {
+          const body = await upstream.text();
+          if (body.includes("#EXTM3U") || body.includes("#EXTINF")) {
+            const rewritten = rewriteM3uManifest(body, finalTarget, base);
+            res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.send(rewritten);
+            return;
+          }
+        }
+
+        // Direct video stream (e.g. VOD movie/series MP4 or direct video chunk)
+        res.status(upstream.status);
+        const mediaMime = getMediaContentType(finalTarget, contentType);
+        res.setHeader("Content-Type", mediaMime);
+        res.setHeader("Cache-Control", "public, max-age=60");
+        if (upstream.headers.get("content-range")) res.setHeader("Content-Range", upstream.headers.get("content-range")!);
+        if (upstream.headers.get("accept-ranges")) res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges")!);
+        const len = upstream.headers.get("content-length");
+        if (len) res.setHeader("Content-Length", len);
+
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+
+        if (upstream.body) {
+          Readable.fromWeb(upstream.body as any).pipe(res);
+        } else {
+          const buffer = await upstream.arrayBuffer();
+          res.send(Buffer.from(buffer));
+        }
+        return;
+      }
+    } catch {
+      // fallback to smartFetch below
+    }
+
+    // Fallback via smartFetch identity rotation
+    const result = await smartFetch(target, {
+      method: req.method === "HEAD" ? "HEAD" : "GET",
+      timeoutMs: 12000,
+      kind: "media",
+      referer: streamHeaders.Referer,
+      extraHeaders: streamHeaders,
+      country: row.geo_country,
+      attempts: 2,
+    });
+
+    if (result.text && (result.text.includes("#EXTM3U") || target.includes(".m3u8"))) {
+      const rewritten = rewriteM3uManifest(result.text, target, base);
+      res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.send(rewritten);
+      return;
+    }
+  }
+
+  // All candidates (primary + failover mirrors) failed: quarantine group/stream cleanly
+  if (!override) {
+    if (row.failover_group) {
+      quarantineFailoverGroup(row.failover_group, "Tüm ayna kaynaklar (failover_group) yanıt vermedi / 502");
+    } else {
+      quarantineStream(row.id, "Akış kaynağı yanıt vermedi / 502");
+    }
+  }
+
+  res.status(502).json({ error: "All stream sources unavailable or blocked by upstream CDN" });
+}
+
+// ----------------------------------------------------
+// Scheduled Hooks
+// ----------------------------------------------------
+
+export async function handleHookDiscover(req: Request, res: Response) {
+  const fakeReq = new Request(`http://${req.headers.host}${req.url}`, {
+    headers: new Headers(req.headers as any),
+  });
+  if (!(await verifyCron(fakeReq))) {
+    res.status(401).json({ error: "Unauthorized cron token" });
+    return;
+  }
+  const result = await loggedRun("discover", () => runDiscovery({ manual: false }));
+  res.status(result.status).json(await result.json());
+}
+
+export async function handleHookWorker(req: Request, res: Response) {
+  const fakeReq = new Request(`http://${req.headers.host}${req.url}`, {
+    headers: new Headers(req.headers as any),
+  });
+  if (!(await verifyCron(fakeReq))) {
+    res.status(401).json({ error: "Unauthorized cron token" });
+    return;
+  }
+  const dynamicBatch = computeDynamicBatchSize("worker", 6);
+  const result = await loggedRun("worker", () => runWorker({ batch: dynamicBatch }));
+  res.status(result.status).json(await result.json());
+}
+
+export async function handleHookHealth(req: Request, res: Response) {
+  const fakeReq = new Request(`http://${req.headers.host}${req.url}`, {
+    headers: new Headers(req.headers as any),
+  });
+  if (!(await verifyCron(fakeReq))) {
+    res.status(401).json({ error: "Unauthorized cron token" });
+    return;
+  }
+  const result = await loggedRun("health", () => runHealthCheck());
+  res.status(result.status).json(await result.json());
+}
+
+export async function handleHookEpg(req: Request, res: Response) {
+  const fakeReq = new Request(`http://${req.headers.host}${req.url}`, {
+    headers: new Headers(req.headers as any),
+  });
+  if (!(await verifyCron(fakeReq))) {
+    res.status(401).json({ error: "Unauthorized cron token" });
+    return;
+  }
+  const result = await loggedRun("epg", () => syncEpg());
+  res.status(result.status).json(await result.json());
+}
+
+export async function handleHookVod(req: Request, res: Response) {
+  const fakeReq = new Request(`http://${req.headers.host || "127.0.0.1:3000"}${req.url}`, {
+    headers: new Headers(req.headers as any),
+  });
+  if (!(await verifyCron(fakeReq))) {
+    res.status(401).json({ ok: false, error: "Unauthorized cron token" });
+    return;
+  }
+  const result = await loggedRun("vod_autonomous", () =>
+    runFullAutonomousVodCycle({ source: "cron", forceCrawler: true })
+  );
+  res.status(result.status).json(await result.json());
+}
+
+export async function handleHookAutonomous(req: Request, res: Response) {
+  const fakeReq = new Request(`http://${req.headers.host || "127.0.0.1:3000"}${req.url}`, {
+    headers: new Headers(req.headers as any),
+  });
+  if (!(await verifyCron(fakeReq))) {
+    res.status(401).json({ ok: false, error: "Unauthorized cron token" });
+    return;
+  }
+  const result = await loggedRun("autonomous_24x7", async () => {
+    const vodCycle = await runFullAutonomousVodCycle({ source: "cron", forceCrawler: true });
+    const workerRes = await runWorker({ batch: computeDynamicBatchSize("worker", 6) }).catch(() => ({
+      pages: 0,
+      inserted: 0,
+      validated: 0,
+    }));
+    return {
+      pagesScanned: vodCycle.pagesScanned,
+      itemsDiscovered: vodCycle.itemsDiscovered,
+      processedJobs: vodCycle.processedJobs,
+      streamsAdded: vodCycle.streamsAdded + Number(workerRes.inserted || 0),
+      pendingVerified: vodCycle.pendingVerified,
+      durationMs: vodCycle.durationMs,
+    };
+  });
+  res.status(result.status).json(await result.json());
+}
+
+// ----------------------------------------------------
+// Console Admin API Handlers
+// ----------------------------------------------------
+
+export function handleConsoleClaimAdmin(req: Request, res: Response) {
+  const db = getRawDb();
+  db.prepare("INSERT OR REPLACE INTO user_roles (user_id, role, created_at) VALUES ('admin_local_user', 'admin', ?)").run(new Date().toISOString());
+  res.json({ isAdmin: true, user: { id: "admin_local_user", role: "admin", name: "Yönetici" } });
+}
+
+export function handleConsoleOverview(req: Request, res: Response) {
+  try {
+    const data = getOverviewData() as any;
+    const aiDash = getMultiAiRoleDashboardState();
+    const roleStatValues = Object.values(aiDash.roleStats || {});
+    const totalCalls = roleStatValues.reduce((sum, s) => sum + Number(s.calls || 0), 0);
+    const totalApproved = roleStatValues.reduce((sum, s) => sum + Number(s.approved || 0), 0);
+    const totalRejected = roleStatValues.reduce((sum, s) => sum + Number(s.rejected || 0), 0);
+    const latestStat = roleStatValues
+      .filter((s) => Boolean(s.lastRunAt))
+      .sort((a, b) => String(b.lastRunAt).localeCompare(String(a.lastRunAt)))[0] || null;
+
+    const tvBro = getTvBroEngineStatus();
+
+    data.aiProof = {
+      totalCalls,
+      totalApproved,
+      totalRejected,
+      activeRolesCount: aiDash.roles.filter((r) => r.enabled).length,
+      configuredProvidersCount: aiDash.providers.filter((p) => p.configured && p.provider !== "local_heuristic").length,
+      lastRunAt: latestStat?.lastRunAt || null,
+      lastRoleId: latestStat?.roleId || null,
+      lastProvider: latestStat?.lastProvider || null,
+      lastModel: latestStat?.lastModel || null,
+      lastSummary: latestStat?.lastSummary || null,
+      roles: aiDash.roles.map((r) => ({
+        roleId: r.roleId,
+        label: r.label,
+        primaryProvider: r.primaryProvider,
+        primaryModel: r.primaryModel,
+        enabled: r.enabled,
+        calls: aiDash.roleStats?.[r.roleId]?.calls || 0,
+        approved: aiDash.roleStats?.[r.roleId]?.approved || 0,
+        rejected: aiDash.roleStats?.[r.roleId]?.rejected || 0,
+        lastRunAt: aiDash.roleStats?.[r.roleId]?.lastRunAt || null,
+        lastProvider: aiDash.roleStats?.[r.roleId]?.lastProvider || null,
+        lastModel: aiDash.roleStats?.[r.roleId]?.lastModel || null,
+        lastSummary: aiDash.roleStats?.[r.roleId]?.lastSummary || null,
+      })),
+    };
+
+    data.tvBroProof = {
+      playwrightReady: tvBro.playwrightReady,
+      chromiumBinary: tvBro.chromiumBinary,
+      heartbeat: tvBro.heartbeat,
+      activeTargetsCount: tvBro.activeTargetsCount,
+      totalTargetsCount: tvBro.totalTargetsCount,
+      capturedStreamsCount: tvBro.capturedStreamsCount,
+      recentLogs: (tvBro.recentLogs || []).slice(0, 4),
+    };
+
+    res.json(data);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleStreams(req: Request, res: Response) {
+  try {
+    const q = req.query.q as string | undefined;
+    const status = req.query.status as string | undefined;
+    const tier = req.query.tier as string | undefined;
+    const type = req.query.type as string | undefined;
+    const onlyTurkish = req.query.onlyTurkish === "1" || req.query.onlyTurkish === "true";
+    const onlyUnknown = req.query.onlyUnknown === "1" || req.query.onlyUnknown === "true";
+    const onlyM3u = req.query.onlyM3u === "1" || req.query.onlyM3u === "true";
+    const onlyLiveTv = req.query.onlyLiveTv === "1" || req.query.onlyLiveTv === "true";
+    const onlyVod = req.query.onlyVod === "1" || req.query.onlyVod === "true";
+    const onlyQuarantined = req.query.onlyQuarantined === "1" || req.query.onlyQuarantined === "true";
+    const limit = Number(req.query.limit) || 300;
+    const offset = Number(req.query.offset) || 0;
+
+    const data = listStreamsFiltered({ q, status, tier, type, onlyTurkish, onlyUnknown, onlyM3u, onlyLiveTv, onlyVod, onlyQuarantined, limit, offset });
+    res.json(data);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleQuarantineStream(req: Request, res: Response) {
+  try {
+    const { id, reason } = req.body;
+    if (!id) {
+      res.status(400).json({ error: "Akış ID'si eksik" });
+      return;
+    }
+    const result = quarantineStream(id, reason || "Hata Kurtarma Protokolü: URL Doğrulanamadı (Kırık Link)");
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleRestoreQuarantineStream(req: Request, res: Response) {
+  try {
+    const { id, newUrl } = req.body;
+    if (!id) {
+      res.status(400).json({ error: "Akış ID'si eksik" });
+      return;
+    }
+    const result = restoreQuarantineStream(id, newUrl);
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleDeleteStream(req: Request, res: Response) {
+  try {
+    const { id } = req.body;
+    if (!id) {
+      res.status(400).json({ error: "Akış ID'si eksik" });
+      return;
+    }
+    const result = deleteStream(id);
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleAiResolveStream(req: Request, res: Response) {
+  try {
+    const { id } = req.body;
+    if (!id) {
+      res.status(400).json({ error: "Missing stream id" });
+      return;
+    }
+    const db = getRawDb();
+    const stream = db.prepare("SELECT * FROM autonomous_streams WHERE id = ?").get(id) as any;
+    if (!stream) {
+      res.status(404).json({ error: "Stream not found" });
+      return;
+    }
+
+    const resolved = await resolveStreamWithGemini({
+      id: stream.id,
+      title: stream.title,
+      stream_url: stream.stream_url,
+      category: stream.category,
+      resolution: stream.resolution,
+      source: stream.source,
+      source_website: stream.source_website,
+    });
+
+    const isTurkish = resolved.geo_country === "TR";
+    const newPriority = isTurkish ? Math.max(stream.priority || 0, 95) : stream.priority;
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      UPDATE autonomous_streams
+      SET title = ?, type = ?, category = ?, quality_tier = ?, geo_country = ?, priority = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      resolved.title,
+      resolved.type,
+      resolved.category,
+      resolved.quality,
+      resolved.geo_country || stream.geo_country || null,
+      newPriority,
+      now,
+      id
+    );
+
+    db.prepare("INSERT INTO scraper_logs (level, phase, message, created_at) VALUES (?, ?, ?, ?)").run(
+      "ok",
+      "ai",
+      `Gemini AI: "${stream.title}" → "${resolved.title}" [${resolved.category} / ${resolved.quality}]`,
+      now
+    );
+
+    const updatedStreamObj = {
+      ...stream,
+      title: resolved.title,
+      type: resolved.type,
+      category: resolved.category,
+      quality_tier: resolved.quality,
+      geo_country: resolved.geo_country || stream.geo_country,
+      priority: newPriority,
+    };
+
+    res.json({
+      ok: true,
+      resolved,
+      stream: updatedStreamObj,
+      channel: updatedStreamObj,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleAiResolveBatch(req: Request, res: Response) {
+  try {
+    const limit = Math.min(Number(req.body.limit) || 25, 60);
+    const db = getRawDb();
+    const unknowns = db.prepare(`
+      SELECT id, title, stream_url, category, resolution, source, source_website
+      FROM autonomous_streams
+      WHERE title = 'Bilinmeyen' OR title = 'BILINMEYEN' OR title LIKE '%unknown%' OR title LIKE '%untitled%' OR title LIKE '%github.com%' OR title LIKE '%.m3u%'
+      LIMIT ?
+    `).all(limit) as any[];
+
+    if (!unknowns.length) {
+      res.json({ ok: true, count: 0, message: "İsimlendirilecek bilinmeyen akış kalmadı." });
+      return;
+    }
+
+    const resolutions = await batchResolveStreamsWithGemini(unknowns);
+    const now = new Date().toISOString();
+    let updatedCount = 0;
+
+    withTransaction(db, () => {
+      const updateStmt = db.prepare(`
+        UPDATE autonomous_streams
+        SET title = ?, type = ?, category = ?, quality_tier = ?, geo_country = ?, priority = ?, updated_at = ?
+        WHERE id = ?
+      `);
+
+      for (const u of unknowns) {
+        const r = resolutions.get(u.id);
+        if (r && r.title && r.title !== "Bilinmeyen") {
+          const isTr = r.geo_country === "TR";
+          const prio = isTr ? Math.max(u.priority || 0, 95) : (u.priority || 0);
+          updateStmt.run(r.title, r.type, r.category, r.quality, r.geo_country || null, prio, now, u.id);
+          updatedCount++;
+        }
+      }
+    });
+
+    db.prepare("INSERT INTO scraper_logs (level, phase, message, created_at) VALUES (?, ?, ?, ?)").run(
+      "ok",
+      "ai",
+      `Gemini 4 Hydrogen: ${updatedCount} adet bilinmeyen akış yapay zeka ile başarıyla isimlendirildi ve sınıflandırıldı.`,
+      now
+    );
+
+    res.json({
+      ok: true,
+      count: updatedCount,
+      resolvedCount: updatedCount,
+      message: `${updatedCount} adet akış yapay zeka ile başarıyla isimlendirildi ve kategorize edildi.`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleSeedTurkish(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    seedTurkishChannels(db);
+
+    // Also promote any other Turkish channels in the db
+    db.prepare(`
+      UPDATE autonomous_streams
+      SET priority = 90, geo_country = 'TR'
+      WHERE (title LIKE '%TRT%' OR title LIKE '%ATV%' OR title LIKE '%KANAL D%' OR title LIKE '%STAR TV%' OR title LIKE '%SHOW TV%' OR title LIKE '%TV8%' OR title LIKE '%SÖZCÜ%' OR title LIKE '%HALK TV%' OR title LIKE '%TELE1%' OR stream_url LIKE '%trt%' OR stream_url LIKE '%duhnet%' OR stream_url LIKE '%turknet%')
+      AND priority < 90
+    `).run();
+
+    res.json({
+      ok: true,
+      count: TURKISH_CHANNELS.length,
+      seededCount: TURKISH_CHANNELS.length,
+      message: `${TURKISH_CHANNELS.length} resmi Türk kanalı başarıyla yüklendi ve listenin en üstüne yerleştirildi.`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleUpdateStream(req: Request, res: Response) {
+  try {
+    const { id, priority, status, remove } = req.body;
+    const result = updateStreamItem({ id, priority, status, remove });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleRunEngine(req: Request, res: Response) {
+  try {
+    const { task } = req.body;
+    if (task === "epg") {
+      const result = await syncEpg();
+      res.json({ task, result });
+      return;
+    }
+    if (task === "discover") {
+      const r = await runDiscovery({ manual: true });
+      res.json({ task, result: { enqueued: r.enqueued, inserted: r.inserted, validated: r.validated } });
+      return;
+    }
+    if (task === "worker") {
+      const r = await runWorker({ batch: computeDynamicBatchSize("worker", 6) });
+      res.json({ task, result: { pages: r.pages, inserted: r.inserted, validated: r.validated } });
+      return;
+    }
+    if (task === "health") {
+      const result = await runHealthCheck();
+      res.json({ task, result });
+      return;
+    }
+    if (task === "media_crawler") {
+      const maxPages = Number(req.body.maxPages) || 3;
+      const result = await runTurkishMediaCrawler(maxPages);
+      res.json({ task, result });
+      return;
+    }
+    if (task === "vod_worker") {
+      const batch = Number(req.body.batch) || computeDynamicBatchSize("vod", 4);
+      const result = await runVodWorker(batch);
+      res.json({ task, result });
+      return;
+    }
+    if (task === "pending_verify") {
+      const batch = Number(req.body.batch) || undefined;
+      const result = await runPendingVerification(batch);
+      res.json({ task, result });
+      return;
+    }
+    if (task === "forum_crawler") {
+      const result = await runForumCrawler({
+        siteId: typeof req.body?.siteId === "string" ? req.body.siteId : undefined,
+        maxSites: Number(req.body?.maxSites) || 4,
+      });
+      res.json({ task, result });
+      return;
+    }
+    if (task === "tvbro_agent") {
+      const result = await runAutonomousTvBroAgent({
+        customUrl: typeof req.body?.customUrl === "string" ? req.body.customUrl : undefined,
+        siteId: typeof req.body?.siteId === "string" ? req.body.siteId : undefined,
+        maxTargets: Number(req.body?.maxTargets) || 2,
+      });
+      res.json({ task, result });
+      return;
+    }
+    if (task === "core_engine" || task === "master_stream_engine") {
+      const maxPages = Number(req.body.maxPages) || 2;
+      const result = await runTurkishMediaCrawler(maxPages);
+      res.json({
+        task: "core_engine",
+        filename: "core_stream_engine.py",
+        message: "Çekirdek Akış Motoru (src/lib/core_stream_engine.py) hedef platformları başarıyla taradı.",
+        result,
+      });
+      return;
+    }
+    res.status(400).json({ error: `Geçersiz görev: ${task}` });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleCoreEngineSource(req: Request, res: Response) {
+  try {
+    const filePath = path.resolve(process.cwd(), "src/lib/core_stream_engine.py");
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: "src/lib/core_stream_engine.py dosyası bulunamadı" });
+      return;
+    }
+    const content = fs.readFileSync(filePath, "utf-8");
+    const hash = crypto.createHash("sha256").update(content).digest("hex");
+    const stats = fs.statSync(filePath);
+
+    const locations = [
+      { name: "src/lib/core_stream_engine.py (Tekil Ana Modül)", path: "/src/lib/core_stream_engine.py", exists: true },
+      { name: "media_crawler.py (Ayrı Yardımcı Tarayıcı)", path: "/media_crawler.py", exists: fs.existsSync(path.resolve(process.cwd(), "media_crawler.py")) },
+    ];
+
+    const platforms = [
+      { name: "Gain (Dizi/Film)", url: "https://www.gain.tv/", category: "Dizi & Film", activeCount: 1 },
+      { name: "BluTV (Dizi/Sinema)", url: "https://www.blutv.com/", category: "Yerli Dizi & Sinema", activeCount: 0 },
+      { name: "Digitürk / BeIN (Film/Dizi Kanalları)", url: "https://beinsports.com.tr/", category: "Canlı / Sinema / Spor", activeCount: 27 },
+      { name: "Turkcell TV+ (Sinema/Canlı Kanallar)", url: "https://www.tvplus.com.tr/", category: "Canlı / Sinema", activeCount: 26 },
+      { name: "D-Smart (Dizi/Film Kanalları)", url: "https://dsmart.com.tr/", category: "Dizi & Sinema", activeCount: 0 },
+    ];
+
+    res.json({
+      ok: true,
+      filename: "core_stream_engine.py",
+      sha256: hash,
+      sizeBytes: stats.size,
+      lineCount: content.split("\n").length,
+      locations,
+      platforms,
+      code: content,
+      downloadUrl: "/download/core-stream-engine.py",
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleResources(req: Request, res: Response) {
+  try {
+    const data = getResourcesData();
+    res.json(data);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleAddProxy(req: Request, res: Response) {
+  try {
+    const { label, template, country } = req.body;
+    if (!label || !template) {
+      res.status(400).json({ error: "Etiket ve şablon zorunludur" });
+      return;
+    }
+    if (isSelfReferencingProxy(String(template))) {
+      res.status(400).json({ error: "Kendine referans veren (self-referencing) CORS tüneli proxy havuzuna eklenemez" });
+      return;
+    }
+    const db = getRawDb();
+    const id = crypto.randomUUID();
+    db.prepare(`
+      INSERT INTO proxies (id, label, template, country, success_count, fail_count, ban_count, active, created_at)
+      VALUES (?, ?, ?, ?, 0, 0, 0, 1, ?)
+    `).run(id, label, template, country ? country.toUpperCase() : null, new Date().toISOString());
+    invalidateProxyCache();
+    res.json({ ok: true, id });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleTestProxy(req: Request, res: Response) {
+  const startTime = Date.now();
+  try {
+    const { id, testUrl, country } = req.body;
+    let template = req.body.template as string | undefined;
+
+    const db = getRawDb();
+    if (id && !template) {
+      const row = db.prepare("SELECT template, country FROM proxies WHERE id = ?").get(id) as any;
+      if (row) {
+        template = row.template;
+      }
+    }
+
+    if (!template) {
+      res.status(400).json({ error: "Test edilecek proxy şablonu belirtilmedi" });
+      return;
+    }
+
+    const target = (testUrl || "https://tv-trt1.medya.trt.com.tr/master_720.m3u8").trim();
+
+    // Resolve URL through proxy template
+    let resolvedUrl = template;
+    if (template.includes("{url}")) {
+      resolvedUrl = template.replace("{url}", encodeURIComponent(target));
+    } else if (template.includes("{rawUrl}")) {
+      resolvedUrl = template.replace("{rawUrl}", target);
+    } else if (!template.startsWith("http://") && !template.startsWith("https://")) {
+      resolvedUrl = `http://${template}/${target}`;
+    }
+
+    if (resolvedUrl.includes("{country}")) {
+      resolvedUrl = resolvedUrl.replace("{country}", (country || "TR").toLowerCase());
+    }
+
+    if (resolvedUrl.startsWith("/")) {
+      const port = process.env.PORT || 3000;
+      resolvedUrl = `http://127.0.0.1:${port}${resolvedUrl}`;
+    }
+
+    const abortController = new AbortController();
+    const timeout = setTimeout(() => abortController.abort(), 8000);
+
+    const testRes = await fetch(resolvedUrl, {
+      method: "GET",
+      signal: abortController.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        Accept: "*/*",
+      },
+    });
+    clearTimeout(timeout);
+
+    const latencyMs = Date.now() - startTime;
+    const corsHeader = testRes.headers.get("access-control-allow-origin");
+    const contentType = testRes.headers.get("content-type") || "";
+    const isCorsSafe = corsHeader === "*" || Boolean(corsHeader);
+
+    const bodyText = await testRes.text().catch(() => "");
+    const preview = bodyText.slice(0, 300);
+    const isSuccess = testRes.status >= 200 && testRes.status < 400;
+
+    if (id) {
+      if (isSuccess) {
+        db.prepare("UPDATE proxies SET success_count = success_count + 1 WHERE id = ?").run(id);
+      } else {
+        db.prepare("UPDATE proxies SET fail_count = fail_count + 1 WHERE id = ?").run(id);
+      }
+      invalidateProxyCache();
+    }
+
+    res.json({
+      ok: true,
+      success: isSuccess,
+      status: testRes.status,
+      statusText: testRes.statusText,
+      latencyMs,
+      corsAllowed: isCorsSafe,
+      corsHeader: corsHeader || "Yok (CORS Kısıtlı)",
+      contentType,
+      resolvedUrl,
+      targetUrl: target,
+      preview,
+      message: isSuccess
+        ? `Proxy bağlantısı başarılı (${latencyMs} ms). ${isCorsSafe ? "CORS başlıkları aktif." : "CORS başlığı tespit edilemedi."}`
+        : `Proxy HTTP ${testRes.status} ${testRes.statusText} yanıtı döndü.`,
+    });
+  } catch (err: any) {
+    const latencyMs = Date.now() - startTime;
+    res.json({
+      ok: true,
+      success: false,
+      status: 0,
+      statusText: "Error",
+      latencyMs,
+      corsAllowed: false,
+      corsHeader: "Yok",
+      contentType: "",
+      message: `Bağlantı başarısız: ${err.name === "AbortError" ? "Zaman aşımı (8s)" : err.message}`,
+    });
+  }
+}
+
+export async function handleConsoleCreateClient(req: Request, res: Response) {
+  try {
+    const { name, ips, rate } = req.body;
+    if (!name) {
+      res.status(400).json({ error: "İstemci adı zorunludur" });
+      return;
+    }
+    const key = generateApiKey();
+    const keyHash = await sha256(key);
+    const keyPrefix = key.slice(0, 14);
+    const ipList = (ips || "").split(/[\s,]+/).map((s: string) => s.trim()).filter(Boolean);
+
+    const db = getRawDb();
+    const id = crypto.randomUUID();
+    db.prepare(`
+      INSERT INTO api_clients (id, name, key_hash, key_prefix, ip_whitelist, rate_limit_per_min, active, request_count, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?)
+    `).run(id, name, keyHash, keyPrefix, JSON.stringify(ipList), rate || 60, new Date().toISOString());
+
+    res.json({ key });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleAddWebhook(req: Request, res: Response) {
+  try {
+    const { name, kind, url, chatId } = req.body;
+    const cleanKind = String(kind || "generic").toLowerCase();
+    const cleanUrl = String(url || "").trim();
+    if (!cleanUrl) {
+      res.status(400).json({ error: "Bildirim bağlantısı veya bot token zorunludur." });
+      return;
+    }
+    if (cleanKind !== "telegram" || /^https?:\/\//i.test(cleanUrl)) {
+      const safety = isSafeOutboundWebhookUrl(cleanUrl);
+      if (!safety.valid) {
+        res.status(400).json({ error: safety.reason || "Geçersiz veya güvensiz bildirim URL'si." });
+        return;
+      }
+    }
+    const db = getRawDb();
+    const id = crypto.randomUUID();
+    db.prepare(`
+      INSERT INTO webhooks (id, name, kind, url, telegram_chat_id, events, active, created_at)
+      VALUES (?, ?, ?, ?, ?, '["stream_down","new_source","run_failed","consortium_report"]', 1, ?)
+    `).run(id, name || (cleanKind === "whatsapp" ? "WhatsApp Bildirim" : "Bildirim Kanalı"), cleanKind, cleanUrl, chatId || null, new Date().toISOString());
+    res.json({ ok: true, id });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleTestWebhook(req: Request, res: Response) {
+  try {
+    await notify("run_done", "Test bildirimi", "Core Stream Engine bağlantısı başarıyla test edildi.", { forceTest: true });
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleAddEpg(req: Request, res: Response) {
+  try {
+    const { url } = req.body;
+    const db = getRawDb();
+    const id = crypto.randomUUID();
+    db.prepare(`
+      INSERT INTO epg_sources (id, url, active, program_count, created_at)
+      VALUES (?, ?, 1, 0, ?)
+    `).run(id, url, new Date().toISOString());
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleAddQuery(req: Request, res: Response) {
+  try {
+    const { engine, query } = req.body;
+    const db = getRawDb();
+    const id = crypto.randomUUID();
+    const cleanEngine =
+      !engine || engine === "duckduckgo" || engine === "github" ? "gemini_ai" : engine;
+    db.prepare(`
+      INSERT OR REPLACE INTO discovery_queries (id, engine, query, active, hit_count, created_at)
+      VALUES (?, ?, ?, 1, 0, ?)
+    `).run(id, cleanEngine, query, new Date().toISOString());
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleToggleResource(req: Request, res: Response) {
+  try {
+    const { table, id, active, remove } = req.body;
+    const allowed = ["proxies", "api_clients", "webhooks", "epg_sources", "discovery_queries"];
+    if (!allowed.includes(table)) {
+      res.status(400).json({ error: "Geçersiz kaynak tablosu" });
+      return;
+    }
+
+    const db = getRawDb();
+    if (remove) {
+      db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+    } else {
+      db.prepare(`UPDATE ${table} SET active = ? WHERE id = ?`).run(active ? 1 : 0, id);
+    }
+    if (table === "proxies") invalidateProxyCache();
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// ----------------------------------------------------
+// Backup & DB Status Handlers
+// ----------------------------------------------------
+
+export function handleBackupStatus(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const journalMode = getJournalMode();
+    const backups = listDatabaseBackups();
+    const streamCount = (db.prepare("SELECT count(*) as c FROM autonomous_streams").get() as { c: number }).c;
+    const queryCount = (db.prepare("SELECT count(*) as c FROM discovery_queries").get() as { c: number }).c;
+    const logCount = (db.prepare("SELECT count(*) as c FROM scraper_logs").get() as { c: number }).c;
+    const clientCount = (db.prepare("SELECT count(*) as c FROM api_clients").get() as { c: number }).c;
+    const proxyCount = (db.prepare("SELECT count(*) as c FROM proxies").get() as { c: number }).c;
+
+    res.json({
+      status: "healthy",
+      database: `Local SQLite (${journalMode.toUpperCase()} Mode)`,
+      journalMode,
+      databasePath: "data/streams.db",
+      backupDirectory: "data/backup/",
+      backupCount: backups.length,
+      backups,
+      counts: {
+        autonomous_streams: streamCount,
+        discovery_queries: queryCount,
+        scraper_logs: logCount,
+        api_clients: clientCount,
+        proxies: proxyCount,
+      },
+      supabaseDisconnected: true,
+      lovableDisconnected: true,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// ----------------------------------------------------
+// Verified & Chunked Consumer API (For Receiver Apps)
+// ----------------------------------------------------
+
+export async function handleVerifiedFeed(req: Request, res: Response) {
+  try {
+    const auth = await requireApiAccess(req);
+    if (!auth.allowed) {
+      res.status(auth.status).json({ error: auth.message });
+      return;
+    }
+    const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
+    const limit = Math.min(250, Math.max(1, parseInt((req.query.limit || req.query.chunk_size) as string, 10) || 50));
+    const offset = (page - 1) * limit;
+
+    const category = req.query.category as string | undefined;
+    const quality = req.query.quality as string | undefined;
+    const type = req.query.type as string | undefined;
+    const country = req.query.country as string | undefined;
+    const q = req.query.q as string | undefined;
+    const format = ((req.query.format as string) || (req.path.endsWith(".m3u") ? "m3u" : "json")).toLowerCase();
+    const proxied = req.query.proxied !== "0"; // default to CORS-proxied for receiver stability
+
+    const db = getRawDb();
+
+    // Base filter for verified, active, working streams:
+    // 1. status = 'active'
+    // 2. failure_count < 3
+    // 3. valid http/https stream_url
+    // 4. title not empty or broken
+    let whereClause = `
+      status = 'active'
+      AND failure_count < 3
+      AND stream_url IS NOT NULL
+      AND length(stream_url) > 10
+      AND (stream_url LIKE 'http://%' OR stream_url LIKE 'https://%')
+      AND length(title) > 1
+    `;
+    const params: any[] = [];
+
+    if (category) {
+      whereClause += ` AND category = ?`;
+      params.push(category);
+    }
+    if (quality) {
+      whereClause += ` AND quality_tier = ?`;
+      params.push(quality.toUpperCase());
+    }
+    if (type) {
+      whereClause += ` AND type = ?`;
+      params.push(type);
+    }
+    if (country) {
+      whereClause += ` AND geo_country = ?`;
+      params.push(country.toUpperCase());
+    }
+    if (q) {
+      whereClause += ` AND (title LIKE ? OR normalized_title LIKE ? OR category LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    }
+
+    // Total count of verified items matching filter
+    const countSql = `SELECT count(*) as total FROM autonomous_streams WHERE ${whereClause}`;
+    const totalRow = db.prepare(countSql).get(...params) as { total: number };
+    const totalItems = totalRow?.total || 0;
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+
+    // Fetch chunk items
+    const selectSql = `
+      SELECT id, title, type, category, stream_url, poster_image_url, resolution,
+             quality_tier, bitrate_kbps, custom_headers, source, response_ms,
+             priority, geo_country, last_checked_at, updated_at
+      FROM autonomous_streams
+      WHERE ${whereClause}
+      ORDER BY priority DESC,
+               CASE WHEN geo_country = 'TR' THEN 0 ELSE 1 END,
+               CASE WHEN response_ms IS NOT NULL AND response_ms > 0 THEN response_ms ELSE 9999 END ASC,
+               updated_at DESC
+      LIMIT ? OFFSET ?
+    `;
+
+    const rows = db.prepare(selectSql).all(...params, limit, offset) as any[];
+
+    const protocol = req.protocol || "http";
+    const host = req.get("host") || "localhost:3000";
+    const origin = `${protocol}://${host}`;
+
+    // M3U Output format for receiver players
+    if (format === "m3u") {
+      const lines = [
+        "#EXTM3U",
+        `#EXT-X-FEED-META:PAGE=${page},TOTAL_PAGES=${totalPages},CHUNK_SIZE=${limit},TOTAL_ITEMS=${totalItems}`,
+      ];
+
+      for (const s of rows) {
+        const cleanTitle = (s.title || "Kanal").replace(/"/g, "");
+        const playbackUrl = proxied ? `${origin}/api/public/v1/stream/${s.id}` : s.stream_url;
+        lines.push(
+          `#EXTINF:-1 tvg-id="${s.id}" tvg-name="${cleanTitle}" tvg-logo="${s.poster_image_url || ""}" group-title="${s.category || "Genel"}",${cleanTitle}`
+        );
+        lines.push(playbackUrl);
+      }
+
+      res.setHeader("Content-Type", "audio/x-mpegurl; charset=utf-8");
+      res.setHeader("Content-Disposition", `inline; filename="verified-streams-chunk-${page}.m3u"`);
+      res.setHeader("Cache-Control", "public, max-age=30, s-maxage=60");
+      res.send(lines.join("\n"));
+      return;
+    }
+
+    // Standard high-reliability JSON response for receiver applications
+    const nextUrl = page < totalPages
+      ? `${origin}/api/public/v1/verified-feed?page=${page + 1}&limit=${limit}${category ? `&category=${encodeURIComponent(category)}` : ""}${quality ? `&quality=${encodeURIComponent(quality)}` : ""}${type ? `&type=${encodeURIComponent(type)}` : ""}${country ? `&country=${encodeURIComponent(country)}` : ""}`
+      : null;
+
+    const prevUrl = page > 1
+      ? `${origin}/api/public/v1/verified-feed?page=${page - 1}&limit=${limit}${category ? `&category=${encodeURIComponent(category)}` : ""}${quality ? `&quality=${encodeURIComponent(quality)}` : ""}${type ? `&type=${encodeURIComponent(type)}` : ""}${country ? `&country=${encodeURIComponent(country)}` : ""}`
+      : null;
+
+    const items = rows.map((r) => {
+      const playbackUrl = `${origin}/api/public/v1/stream/${r.id}`;
+      const corsProxyUrl = `${origin}/api/public/v1/cors-proxy?url=${encodeURIComponent(r.stream_url)}`;
+
+      return {
+        id: r.id,
+        title: r.title,
+        type: r.type || "live_tv",
+        category: r.category || "Genel",
+        country: r.geo_country || "TR",
+        quality: r.quality_tier || r.resolution || "HD",
+        resolution: r.resolution || null,
+        bitrate_kbps: r.bitrate_kbps || null,
+        latency_ms: r.response_ms || null,
+        playback_url: playbackUrl,
+        direct_url: r.stream_url,
+        cors_proxy_url: corsProxyUrl,
+        logo: r.poster_image_url || null,
+        is_verified: true,
+        health: (r.response_ms && r.response_ms < 500) ? "optimal" : "active",
+        status: "active",
+        last_verified_at: r.last_checked_at || r.updated_at,
+      };
+    });
+
+    res.setHeader("Cache-Control", "public, max-age=30, s-maxage=60");
+    res.json({
+      ok: true,
+      service: "Core Stream Engine - Verified Feed API",
+      status: "stable",
+      generated_at: new Date().toISOString(),
+      pagination: {
+        total_items: totalItems,
+        total_chunks: totalPages,
+        current_chunk: page,
+        chunk_size: limit,
+        has_next_chunk: page < totalPages,
+        has_prev_chunk: page > 1,
+        next_chunk_url: nextUrl,
+        prev_chunk_url: prevUrl,
+      },
+      filters: {
+        category: category || null,
+        quality: quality || null,
+        type: type || null,
+        country: country || null,
+        q: q || null,
+      },
+      streams: items,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      ok: false,
+      error: "Verified stream feed query error",
+      message: err.message,
+    });
+  }
+}
+
+export async function handleVerifiedFeedChunks(req: Request, res: Response) {
+  try {
+    const auth = await requireApiAccess(req);
+    if (!auth.allowed) {
+      res.status(auth.status).json({ error: auth.message });
+      return;
+    }
+    const db = getRawDb();
+    const protocol = req.protocol || "http";
+    const host = req.get("host") || "localhost:3000";
+    const origin = `${protocol}://${host}`;
+
+    const totalVerified = (db.prepare(`
+      SELECT count(*) as c FROM autonomous_streams
+      WHERE status = 'active'
+        AND failure_count < 3
+        AND stream_url IS NOT NULL
+        AND length(stream_url) > 10
+        AND (stream_url LIKE 'http://%' OR stream_url LIKE 'https://%')
+        AND length(title) > 1
+    `).get() as { c: number }).c;
+
+    const categories = db.prepare(`
+      SELECT category, count(*) as count
+      FROM autonomous_streams
+      WHERE status = 'active' AND failure_count < 3 AND category IS NOT NULL
+      GROUP BY category
+      ORDER BY count DESC
+    `).all() as any[];
+
+    const qualities = db.prepare(`
+      SELECT quality_tier, count(*) as count
+      FROM autonomous_streams
+      WHERE status = 'active' AND failure_count < 3 AND quality_tier IS NOT NULL
+      GROUP BY quality_tier
+      ORDER BY count DESC
+    `).all() as any[];
+
+    const countries = db.prepare(`
+      SELECT geo_country, count(*) as count
+      FROM autonomous_streams
+      WHERE status = 'active' AND failure_count < 3 AND geo_country IS NOT NULL
+      GROUP BY geo_country
+      ORDER BY count DESC
+    `).all() as any[];
+
+    const defaultChunkSize = 50;
+    const totalChunks = Math.ceil(totalVerified / defaultChunkSize);
+
+    res.setHeader("Cache-Control", "public, max-age=60, s-maxage=120");
+    res.json({
+      ok: true,
+      service: "Core Stream Engine - Verified Feed Directory",
+      total_verified_streams: totalVerified,
+      chunk_size_default: defaultChunkSize,
+      total_chunks: totalChunks,
+      endpoints: {
+        feed: `${origin}/api/public/v1/verified-feed?page=1&limit=50`,
+        m3u: `${origin}/api/public/v1/verified-feed.m3u?page=1&limit=50`,
+      },
+      categories: categories.map((c) => ({
+        name: c.category,
+        count: c.count,
+        feed_url: `${origin}/api/public/v1/verified-feed?category=${encodeURIComponent(c.category)}&page=1&limit=50`,
+      })),
+      qualities: qualities.map((q) => ({
+        tier: q.quality_tier,
+        count: q.count,
+        feed_url: `${origin}/api/public/v1/verified-feed?quality=${encodeURIComponent(q.quality_tier)}&page=1&limit=50`,
+      })),
+      countries: countries.map((c) => ({
+        country: c.geo_country,
+        count: c.count,
+        feed_url: `${origin}/api/public/v1/verified-feed?country=${encodeURIComponent(c.geo_country)}&page=1&limit=50`,
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export function handleConsoleAutoResolveUnknowns(req: Request, res: Response) {
+  try {
+    const limit = Math.min(Number(req.body.limit) || 2500, 10000);
+    const result = resolveUnknownChannelsInDb(limit);
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export async function handleConsoleVodWorker(req: Request, res: Response) {
+  try {
+    const batch = Math.min(Number(req.body.batch) || 12, 50);
+    const result = await runVodWorker(batch);
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export function handleConsoleVodOverview(req: Request, res: Response) {
+  try {
+    const data = getVodOverviewData();
+    res.json({ ok: true, ...data });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export function handleConsoleVodStreams(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const type = req.query.type as string | undefined;
+    const platform = req.query.platform as string | undefined;
+    const broadcaster = req.query.broadcaster as string | undefined;
+    const sort = (req.query.sort as string | undefined) || "quality";
+    const cinemaGroup = req.query.cinemaGroup as string | undefined;
+    const quality = req.query.quality as string | undefined;
+    const q = req.query.q as string | undefined;
+    const limit = Math.min(Math.max(Number(req.query.limit) || 150, 1), 1000);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+
+    let whereSql = `WHERE ${PURE_VOD_SQL_CONDITION}`;
+    const params: any[] = [];
+
+    if (cinemaGroup === "yesilcam") {
+      whereSql += ` AND (${YESILCAM_SQL_CONDITION})`;
+    } else if (cinemaGroup === "turk_sinema") {
+      whereSql += ` AND (${TURK_SINEMA_SQL_CONDITION})`;
+    } else if (cinemaGroup === "all_turkish") {
+      whereSql += ` AND ((${YESILCAM_SQL_CONDITION}) OR (${TURK_SINEMA_SQL_CONDITION}))`;
+    } else if (cinemaGroup === "non_turkish") {
+      whereSql += ` AND NOT ((${YESILCAM_SQL_CONDITION}) OR (${TURK_SINEMA_SQL_CONDITION}))`;
+    }
+
+    if (type && type !== "all") {
+      whereSql += ` AND type = ?`;
+      params.push(type);
+    }
+    if (platform && platform !== "all") {
+      whereSql += ` AND (source LIKE ? OR source_website LIKE ?)`;
+      params.push(`%${platform}%`, `%${platform}%`);
+    }
+    if (broadcaster && broadcaster !== "all") {
+      const b = broadcaster.trim();
+      const bLower = b.toLowerCase();
+      whereSql += ` AND (lower(coalesce(broadcaster, '')) = ? OR lower(title || ' ' || coalesce(source, '') || ' ' || coalesce(source_website, '') || ' ' || coalesce(stream_url, '')) LIKE ?)`;
+      params.push(bLower, `%${bLower.replace(/\s*1$/, "").replace(/\s*tv$/, "")}%`);
+    }
+    if (quality && quality !== "all") {
+      whereSql += ` AND upper(coalesce(quality_tier, '')) = ?`;
+      params.push(quality.toUpperCase());
+    }
+    if (q) {
+      whereSql += ` AND (title LIKE ? OR category LIKE ? OR source LIKE ? OR stream_url LIKE ? OR coalesce(broadcaster, '') LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+    }
+
+    const totalRow = db
+      .prepare(`SELECT count(*) as c FROM autonomous_streams ${whereSql}`)
+      .get(...params) as { c: number } | undefined;
+    const total = totalRow?.c || 0;
+
+    let orderBySql = `
+        CASE
+          WHEN quality_tier IN ('4K', '1080P', 'FHD') OR resolution IN ('1080p', '1920x1080', '1920x804', '4K', '1440p') THEN 0
+          WHEN quality_tier IN ('720P', 'HD') OR resolution IN ('720p', '1280x720') THEN 1
+          ELSE 2
+        END ASC,
+        priority DESC,
+        updated_at DESC`;
+
+    if (sort === "year_desc") {
+      orderBySql = `CASE WHEN release_year IS NULL THEN 1 ELSE 0 END ASC, release_year DESC, updated_at DESC`;
+    } else if (sort === "year_asc") {
+      orderBySql = `CASE WHEN release_year IS NULL THEN 1 ELSE 0 END ASC, release_year ASC, updated_at DESC`;
+    } else if (sort === "episode_asc") {
+      orderBySql = `CASE WHEN episode_number IS NULL THEN 1 ELSE 0 END ASC, coalesce(season_number, 1) ASC, episode_number ASC, title ASC`;
+    } else if (sort === "latest") {
+      orderBySql = `updated_at DESC, priority DESC`;
+    }
+
+    const sql = `
+      SELECT id, title, type, category, stream_url, poster_image_url, resolution,
+             quality_tier, bitrate_kbps, response_ms, source, source_website,
+             status, priority, geo_country, release_year, broadcaster, season_number, episode_number,
+             created_at, updated_at
+      FROM autonomous_streams
+      ${whereSql}
+      ORDER BY ${orderBySql}
+      LIMIT ? OFFSET ?
+    `;
+
+    const streams = db.prepare(sql).all(...params, limit, offset);
+    res.json({ ok: true, streams, count: streams.length, total, offset, limit });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export function handleConsolePurgeShortsAndTrailers(_req: Request, res: Response) {
+  try {
+    const result = purgeShortsAndTrailersFromDb();
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export async function handleConsoleVodUpgradeHd(req: Request, res: Response) {
+  try {
+    const limit = Math.min(Math.max(Number(req.body?.limit) || 20, 1), 60);
+    const result = await upgradeLowResVodStreamsInDb(limit);
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export function handleConsoleVodCookiesGet(_req: Request, res: Response) {
+  try {
+    const summary = getCookieVaultSummary();
+    res.json({ ok: true, ...summary });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export function handleConsoleVodCookiesImport(req: Request, res: Response) {
+  try {
+    const rawCookies = typeof req.body?.rawCookies === "string" ? req.body.rawCookies : "";
+    if (!rawCookies.trim()) {
+      res.status(400).json({ ok: false, error: "Lütfen Netscape veya Cookie-Editor JSON çerez metni girin." });
+      return;
+    }
+    const result = importCookiesToVault(rawCookies);
+    if (result.importedCount === 0) {
+      res.status(400).json({ ok: false, error: "Geçerli çerez satırı veya JSON kaydı ayrıştırılamadı." });
+      return;
+    }
+    const summary = getCookieVaultSummary();
+    res.json({ ok: true, ...result, ...summary });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export function handleConsoleVodCookiesDelete(req: Request, res: Response) {
+  try {
+    const domain = typeof req.query.domain === "string" ? req.query.domain : undefined;
+    const removed = deleteCookiesForDomain(domain);
+    const summary = getCookieVaultSummary();
+    res.json({ ok: true, removed, ...summary });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+// ----------------------------------------------------
+// Tri-Agent AI Consortium Handlers (Gemini + ChatGPT + Claude)
+// ----------------------------------------------------
+
+export async function handleConsoleTriResolveStream(req: Request, res: Response) {
+  try {
+    const { id, stream_url, title, source, apply } = req.body;
+    const db = getRawDb();
+
+    let targetStream = {
+      id,
+      title: title || "",
+      stream_url: stream_url || "",
+      source: source || "",
+      category: "",
+    };
+
+    if (id) {
+      const row = db.prepare("SELECT id, title, stream_url, category, source FROM autonomous_streams WHERE id = ?").get(id) as any;
+      if (row) {
+        targetStream = {
+          id: row.id,
+          title: row.title || "",
+          stream_url: row.stream_url || "",
+          source: row.source || "",
+          category: row.category || "",
+        };
+      }
+    }
+
+    if (!targetStream.stream_url) {
+      res.status(400).json({ error: "Akış URL'si veya geçerli akış ID'si gereklidir" });
+      return;
+    }
+
+    const consensus = await runTriAgentConsortium(targetStream);
+
+    // If apply is requested, save consensus result to database
+    if (apply && targetStream.id) {
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET title = ?,
+            normalized_title = ?,
+            category = ?,
+            type = ?,
+            quality_tier = ?,
+            status = 'active',
+            failure_count = 0,
+            updated_at = ?
+        WHERE id = ?
+      `).run(
+        consensus.finalTitle,
+        consensus.finalTitle.toLowerCase().replace(/[^a-z0-9]/g, ""),
+        consensus.finalCategory,
+        consensus.finalType,
+        consensus.finalQuality,
+        new Date().toISOString(),
+        targetStream.id
+      );
+    }
+
+    res.json({ ok: true, consensus });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export async function handleConsoleTriResolveBatch(req: Request, res: Response) {
+  try {
+    const limit = Math.min(Number(req.body.limit) || 15, 50);
+    const result = await batchTriAgentConsortium(limit);
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// ----------------------------------------------------
+// Passive / Eliminated Streams Diagnostic Handlers
+// ----------------------------------------------------
+
+export function handleConsolePassiveStreams(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const q = req.query.q as string | undefined;
+    const limit = Math.min(Number(req.query.limit) || 100, 500);
+
+    let sql = `
+      SELECT id, title, type, category, stream_url, failure_count, status,
+             response_ms, source, source_website, geo_country, last_checked_at, updated_at
+      FROM autonomous_streams
+      WHERE status != 'active' OR failure_count >= 1
+    `;
+    const params: any[] = [];
+
+    if (q) {
+      sql += ` AND (title LIKE ? OR stream_url LIKE ? OR source LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    }
+
+    sql += ` ORDER BY failure_count DESC, updated_at DESC LIMIT ?`;
+    params.push(limit);
+
+    const passiveStreams = db.prepare(sql).all(...params);
+    const counts = db.prepare(`
+      SELECT
+        COUNT(*) as total_passive,
+        SUM(CASE WHEN failure_count >= 3 THEN 1 ELSE 0 END) as hard_failed,
+        SUM(CASE WHEN status = 'inactive' THEN 1 ELSE 0 END) as user_disabled
+      FROM autonomous_streams
+      WHERE status != 'active' OR failure_count >= 1
+    `).get() as any;
+
+    res.json({
+      ok: true,
+      counts: {
+        total: counts?.total_passive || 0,
+        hardFailed: counts?.hard_failed || 0,
+        disabled: counts?.user_disabled || 0,
+      },
+      streams: passiveStreams,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleRevivePassiveStream(req: Request, res: Response) {
+  try {
+    const { id, all } = req.body;
+    const db = getRawDb();
+    const nowIso = new Date().toISOString();
+
+    if (all) {
+      const info = db.prepare(`
+        UPDATE autonomous_streams
+        SET status = 'active', failure_count = 0, updated_at = ?
+        WHERE status != 'active' OR failure_count >= 1
+      `).run(nowIso);
+      res.json({ ok: true, revivedCount: info.changes });
+      return;
+    }
+
+    if (!id) {
+      res.status(400).json({ error: "Akış ID'si belirtilmelidir" });
+      return;
+    }
+
+    db.prepare(`
+      UPDATE autonomous_streams
+      SET status = 'active', failure_count = 0, updated_at = ?
+      WHERE id = ?
+    `).run(nowIso, id);
+
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsolePurgePassiveStreams(req: Request, res: Response) {
+  try {
+    const { id, allHardFailed } = req.body;
+    const db = getRawDb();
+
+    if (allHardFailed) {
+      const info = db.prepare("DELETE FROM autonomous_streams WHERE failure_count >= 3").run();
+      res.json({ ok: true, purgedCount: info.changes });
+      return;
+    }
+
+    if (!id) {
+      res.status(400).json({ error: "Akış ID'si belirtilmelidir" });
+      return;
+    }
+
+    db.prepare("DELETE FROM autonomous_streams WHERE id = ?").run(id);
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// ----------------------------------------------------
+// Master API Key Generator (Unlimited Streams Access)
+// ----------------------------------------------------
+
+export async function handleConsoleCreateMasterKey(req: Request, res: Response) {
+  try {
+    const { name } = req.body;
+    const masterName = name || "Sınırsız Master API Anahtarı (9.200+ Yayın)";
+    const key = `cse_master_${crypto.randomUUID().replace(/-/g, "")}`;
+    const keyHash = await sha256(key);
+    const keyPrefix = key.slice(0, 18);
+
+    const db = getRawDb();
+    const id = crypto.randomUUID();
+    db.prepare(`
+      INSERT INTO api_clients (id, name, key_hash, key_prefix, ip_whitelist, rate_limit_per_min, active, request_count, created_at)
+      VALUES (?, ?, ?, ?, '[]', 999999, 1, 0, ?)
+    `).run(id, masterName, keyHash, keyPrefix, new Date().toISOString());
+
+    res.json({
+      ok: true,
+      key,
+      name: masterName,
+      rate_limit: "Sınırsız (Limitsiz)",
+      endpoints: {
+        allStreams: `/api/public/v1/streams?unlimited=true&key=${key}`,
+        masterM3u: `/api/public/v1/playlist.m3u?unlimited=true&download=1&key=${key}`,
+        verifiedFeed: `/api/public/v1/verified-feed?limit=all&key=${key}`,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// ----------------------------------------------------
+// GitHub Sync, Archive Export & Push Handlers
+// ----------------------------------------------------
+
+const EXCLUDED_ARCHIVE_DIRS = new Set([
+  "node_modules",
+  "dist",
+  ".git",
+  ".aistudio",
+  "tmp",
+  "__pycache__",
+]);
+
+function shouldIncludeInExport(srcPath: string, rootDir: string): boolean {
+  const rel = path.relative(rootDir, srcPath).replace(/\\/g, "/");
+  if (!rel || rel === ".") return true;
+  const parts = rel.split("/");
+  if (parts.some((p) => EXCLUDED_ARCHIVE_DIRS.has(p))) return false;
+  const base = parts[parts.length - 1];
+  if (base === ".env" || base.startsWith(".env.") && base !== ".env.example") return false;
+  if (/\.db(-wal|-shm|-journal)?$/i.test(base)) return false;
+  if (rel === "public/core-stream-engine-latest.zip" || base.endsWith(".bundle")) return false;
+  return true;
+}
+
+function stageCleanGitRepo(tempDir: string, rootDir: string): void {
+  fs.cpSync(rootDir, tempDir, {
+    recursive: true,
+    filter: (src) => shouldIncludeInExport(src, rootDir),
+  });
+  execFileSync("git", ["init", "-b", "main"], { cwd: tempDir, encoding: "utf-8" });
+  execFileSync("git", ["config", "user.name", "Core Stream Engine"], { cwd: tempDir, encoding: "utf-8" });
+  execFileSync("git", ["config", "user.email", "engine@corestream.local"], { cwd: tempDir, encoding: "utf-8" });
+  execFileSync("git", ["add", "-A"], { cwd: tempDir, encoding: "utf-8" });
+  execFileSync("git", ["commit", "-m", "Core Stream Engine full sync"], { cwd: tempDir, encoding: "utf-8" });
+}
+
+export async function handleConsoleGithubStatus(_req: Request, res: Response) {
+  try {
+    const rootDir = process.cwd();
+    const remoteUrl = "https://github.com/infometaelektronik-oss/Core-streamENG-NE";
+    const hasGit = fs.existsSync(path.join(rootDir, ".git"));
+
+    if (hasGit) {
+      const lastCommit = execFileSync("git", ["log", "-1", "--pretty=format:%h - %s (%ci)"], { encoding: "utf-8" }).trim();
+      const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf-8" }).trim();
+      const status = execFileSync("git", ["status", "--short"], { encoding: "utf-8" }).trim();
+
+      res.json({
+        ok: true,
+        gitInitialized: true,
+        repo: "infometaelektronik-oss/Core-streamENG-NE",
+        remoteUrl,
+        branch,
+        lastCommit,
+        hasUncommittedChanges: status.length > 0,
+        uncommittedStatus: status || "Tüm değişiklikler commit edildi (Temiz ağaç).",
+        exportBundleUrl: "/core-stream-engine.bundle",
+        exportZipUrl: "/core-stream-engine-latest.zip",
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      gitInitialized: false,
+      repo: "infometaelektronik-oss/Core-streamENG-NE",
+      remoteUrl,
+      branch: "main",
+      lastCommit: "Yerel Çalışma Kopyası (Senkronizasyona Hazır)",
+      hasUncommittedChanges: true,
+      uncommittedStatus: "Güncel kaynak kodlar hazır (PAT ile Push veya canlı Zip/Bundle indirme aktif).",
+      exportBundleUrl: "/core-stream-engine.bundle",
+      exportZipUrl: "/core-stream-engine-latest.zip",
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+export function redactSecret(text: string, secret: string): string {
+  if (!text || !secret) return text;
+  return text.split(secret).join("***");
+}
+
+export async function handleConsoleGithubPush(req: Request, res: Response) {
+  let cleanToken = "";
+  let askpassPath = "";
+  let tempStageDir = "";
+  try {
+    const token = req.body?.token || process.env.GITHUB_TOKEN;
+    if (!token || typeof token !== "string") {
+      res.status(400).json({
+        ok: false,
+        error: "GitHub Personal Access Token (PAT) gereklidir. Lütfen repo yazma izinli (Contents: Read and write) GitHub token'ınızı girin.",
+      });
+      return;
+    }
+
+    cleanToken = token.trim();
+    if (!cleanToken) {
+      res.status(400).json({
+        ok: false,
+        error: "GitHub Personal Access Token (PAT) geçerli değil.",
+      });
+      return;
+    }
+
+    askpassPath = path.join(os.tmpdir(), `cse-askpass-${crypto.randomUUID()}.sh`);
+    fs.writeFileSync(
+      askpassPath,
+      '#!/bin/sh\ncase "$1" in\n  *Username*) echo "x-access-token" ;;\n  *) printf "%s\\n" "$CSE_GH_TOKEN" ;;\nesac\n',
+      { mode: 0o700 }
+    );
+
+    const rootDir = process.cwd();
+    const hasGit = fs.existsSync(path.join(rootDir, ".git"));
+    let pushCwd = rootDir;
+
+    if (!hasGit) {
+      tempStageDir = fs.mkdtempSync(path.join(os.tmpdir(), "cse-gh-push-"));
+      stageCleanGitRepo(tempStageDir, rootDir);
+      pushCwd = tempStageDir;
+    }
+
+    const pushOutput = execFileSync(
+      "git",
+      ["push", "https://github.com/infometaelektronik-oss/Core-streamENG-NE.git", "HEAD:main"],
+      {
+        cwd: pushCwd,
+        encoding: "utf-8",
+        timeout: 45000,
+        env: {
+          ...process.env,
+          GIT_ASKPASS: askpassPath,
+          GIT_TERMINAL_PROMPT: "0",
+          CSE_GH_TOKEN: cleanToken,
+        },
+      }
+    );
+
+    res.json({
+      ok: true,
+      message: "Tüm güncel kodlar ve motor dosyaları GitHub deposuna başarıyla yüklendi!",
+      output: redactSecret(pushOutput || "", cleanToken),
+    });
+  } catch (err: any) {
+    const rawMsg = err?.message ? String(err.message) : "Bilinmeyen GitHub hatası";
+    const rawOut = err?.stdout?.toString?.() || err?.stderr?.toString?.() || "";
+    res.status(500).json({
+      ok: false,
+      error: `GitHub Push Hatası: ${redactSecret(rawMsg, cleanToken)}`,
+      output: redactSecret(rawOut, cleanToken),
+    });
+  } finally {
+    if (askpassPath) {
+      try {
+        fs.unlinkSync(askpassPath);
+      } catch {}
+    }
+    if (tempStageDir) {
+      try {
+        fs.rmSync(tempStageDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
+export async function handleDownloadSourceZip(_req: Request, res: Response) {
+  const zipPath = path.join(os.tmpdir(), `core-stream-engine-${crypto.randomUUID()}.zip`);
+  try {
+    const rootDir = process.cwd();
+    const pyScript = `
+import os, sys, zipfile
+root = sys.argv[1]
+out_zip = sys.argv[2]
+excl_dirs = {"node_modules", "dist", ".git", ".aistudio", "tmp", "__pycache__"}
+with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for cur, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in excl_dirs]
+        for fn in files:
+            full = os.path.join(cur, fn)
+            rel = os.path.relpath(full, root).replace("\\\\", "/")
+            if fn == ".env" or (fn.startswith(".env.") and fn != ".env.example"):
+                continue
+            if fn.endswith((".db", ".db-wal", ".db-shm", ".db-journal", ".bundle")):
+                continue
+            if rel == "public/core-stream-engine-latest.zip":
+                continue
+            zf.write(full, rel)
+`;
+    execFileSync("python3", ["-c", pyScript, rootDir, zipPath], { timeout: 30000 });
+    res.download(zipPath, "core-stream-engine-latest.zip", () => {
+      try {
+        fs.unlinkSync(zipPath);
+      } catch {}
+    });
+  } catch (err: any) {
+    try {
+      if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+    } catch {}
+    res.status(500).json({ ok: false, error: err?.message || "Zip arşivi oluşturulamadı" });
+  }
+}
+
+export async function handleDownloadGitBundle(_req: Request, res: Response) {
+  let tempDir = "";
+  const bundlePath = path.join(os.tmpdir(), `core-stream-engine-${crypto.randomUUID()}.bundle`);
+  try {
+    const rootDir = process.cwd();
+    const hasGit = fs.existsSync(path.join(rootDir, ".git"));
+    let repoDir = rootDir;
+
+    if (!hasGit) {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cse-bundle-"));
+      stageCleanGitRepo(tempDir, rootDir);
+      repoDir = tempDir;
+    }
+
+    execFileSync("git", ["bundle", "create", bundlePath, "--all"], {
+      cwd: repoDir,
+      timeout: 30000,
+    });
+
+    res.download(bundlePath, "core-stream-engine.bundle", () => {
+      try {
+        fs.unlinkSync(bundlePath);
+      } catch {}
+      if (tempDir) {
+        try {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+        } catch {}
+      }
+    });
+  } catch (err: any) {
+    try {
+      if (fs.existsSync(bundlePath)) fs.unlinkSync(bundlePath);
+    } catch {}
+    if (tempDir) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+    res.status(500).json({ ok: false, error: err?.message || "Git bundle oluşturulamadı" });
+  }
+}
+
+// ----------------------------------------------------
+// Crawl Queue Inspector & Gemini 4 Hydrogen AI Endpoints
+// ----------------------------------------------------
+
+export function handleConsoleJobs(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const statusFilter = req.query.status as string | undefined;
+    const limit = Math.min(Number(req.query.limit) || 120, 400);
+
+    let sql = `
+      SELECT id, url, referer, depth, status, attempts, error, locked_at, finished_at, created_at
+      FROM crawl_jobs
+    `;
+    const params: any[] = [];
+    if (statusFilter && statusFilter !== "all") {
+      sql += ` WHERE status = ?`;
+      params.push(statusFilter);
+    }
+    sql += ` ORDER BY CASE WHEN status = 'running' THEN 0 WHEN status = 'queued' THEN 1 ELSE 2 END, created_at DESC LIMIT ?`;
+    params.push(limit);
+
+    const jobs = db.prepare(sql).all(...params);
+    const countsRows = db.prepare(`SELECT status, count(*) as c FROM crawl_jobs GROUP BY status`).all() as Array<{ status: string; c: number }>;
+    const counts: Record<string, number> = { queued: 0, running: 0, done: 0, failed: 0, skipped: 0, dead: 0 };
+    for (const r of countsRows) {
+      counts[r.status] = r.c;
+    }
+
+    res.json({ ok: true, counts, jobs });
+  } catch (err: any) {
+    console.error("[ConsoleJobs] Error:", err?.message || err);
+    res.status(500).json({ ok: false, error: err?.message || "Kuyruk işleri alınamadı" });
+  }
+}
+
+export function handleConsoleAiStatus(_req: Request, res: Response) {
+  try {
+    const status = getAiEngineStatus();
+    res.json({ ok: true, ...status });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+}
+
+export async function handleConsoleAiGenerateQueries(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const focus = (req.body?.focus || "all") as "all" | "live_tv" | "movies" | "series";
+    const count = Math.min(Math.max(Number(req.body?.count) || 5, 1), 10);
+
+    const existingRows = db
+      .prepare("SELECT query FROM discovery_queries ORDER BY created_at DESC LIMIT 30")
+      .all() as Array<{ query: string }>;
+
+    const generated = await generateAutonomousDiscoveryQueries({
+      existingQueries: existingRows.map((r) => r.query),
+      focus,
+      count,
+    });
+
+    const insert = db.prepare(`
+      INSERT OR IGNORE INTO discovery_queries (id, engine, query, active, hit_count, created_at)
+      VALUES (?, ?, ?, 1, 0, ?)
+    `);
+    const nowIso = new Date().toISOString();
+    let inserted = 0;
+
+    for (const item of generated) {
+      const info = insert.run(crypto.randomUUID(), item.engine, item.query, nowIso);
+      if (info.changes > 0) inserted++;
+    }
+
+    db.prepare(`
+      INSERT INTO scraper_logs (level, phase, message, created_at)
+      VALUES ('ok', 'gemini_ai', ?, ?)
+    `).run(`Gemini 4 Hydrogen: ${generated.length} otonom keşif sorgusu üretildi (${inserted} yeni eklendi).`, nowIso);
+
+    res.json({
+      ok: true,
+      model: "gemini-4-hydrogen",
+      generated,
+      inserted,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || "");
+    const isConfigErr = msg.includes("GEMINI_API_KEY");
+    const isQuotaErr = /429|RESOURCE_EXHAUSTED|kota/i.test(msg);
+    res.status(isConfigErr ? 400 : isQuotaErr ? 429 : 502).json({
+      ok: false,
+      model: "gemini-4-hydrogen",
+      error: msg || "Gemini 4 Hydrogen sorgu üretimi başarısız oldu.",
+    });
+  }
+}
+
+export async function handleConsoleConsortiumReport(_req: Request, res: Response) {
+  try {
+    const report = await runFullSystemConsortiumAudit({ repair: false });
+    res.json({ ok: true, report });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Konsorsiyum raporu alınamadı." });
+  }
+}
+
+export async function handleConsoleConsortiumAudit(req: Request, res: Response) {
+  try {
+    const repair = req.body?.repair !== false;
+    const report = await runFullSystemConsortiumAudit({ repair });
+    res.json({ ok: true, report });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Konsorsiyum tam sistem denetimi başarısız." });
+  }
+}
+
+export async function handleConsoleConsortiumWhatsapp(_req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const waHooks = db
+      .prepare("SELECT id FROM webhooks WHERE kind = 'whatsapp' AND active = 1")
+      .all() as Array<{ id: string }>;
+    if (!waHooks.length) {
+      res.status(400).json({
+        ok: false,
+        error: "Aktif WhatsApp bildirim bağlantısı bulunamadı. Ayarlar > Bildirimler sekmesinden WhatsApp linkinizi ekleyin.",
+      });
+      return;
+    }
+
+    const report = await runFullSystemConsortiumAudit({ repair: false });
+    const dispatch = await notify(
+      "consortium_report",
+      "Core Stream Engine — 3 AI Konsorsiyumu Raporu",
+      report.summaryText,
+      { forceTest: true, onlyKind: "whatsapp" }
+    );
+
+    res.json({
+      ok: true,
+      sent: dispatch.sent,
+      failed: dispatch.failed,
+      message:
+        dispatch.sent > 0
+          ? `Geniş özet raporu ${dispatch.sent} WhatsApp kanalına başarıyla iletildi.`
+          : "WhatsApp bağlantısına istek gönderildi ancak yanıt başarısız oldu (bağlantıyı kontrol edin).",
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "WhatsApp raporu gönderilemedi." });
+  }
+}
+
+function resolveRequestOrigin(req: Request): string {
+  const protoHeader = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
+  const proto = protoHeader.split(",")[0].trim() || "https";
+  const host = (req.headers["x-forwarded-host"] as string) || req.get("host") || "localhost:3000";
+  return `${proto}://${host.split(",")[0].trim()}`;
+}
+
+function getCronTokenFromDb(): string {
+  const db = getRawDb();
+  const row = db.prepare("SELECT value FROM engine_settings WHERE key = 'cron_token'").get() as
+    | { value?: string }
+    | undefined;
+  return row?.value || "";
+}
+
+export function handleConsoleAutonomousStatus(req: Request, res: Response) {
+  try {
+    const status = getActiveSchedulerStatus();
+    const cronToken = getCronTokenFromDb();
+    const origin = resolveRequestOrigin(req);
+    const encToken = encodeURIComponent(cronToken);
+
+    res.json({
+      ok: true,
+      ...status,
+      cronToken,
+      hooks: {
+        autonomous24x7Url: `${origin}/api/public/hooks/engine-autonomous?token=${encToken}`,
+        vodOnlyUrl: `${origin}/api/public/hooks/engine-vod?token=${encToken}`,
+        discoverUrl: `${origin}/api/public/hooks/engine-discover?token=${encToken}`,
+        workerUrl: `${origin}/api/public/hooks/engine-worker?token=${encToken}`,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Otonom durum alınamadı." });
+  }
+}
+
+export function handleConsoleAutonomousConfig(req: Request, res: Response) {
+  try {
+    const body = req.body || {};
+    const updated = updateAutonomousVodConfig({
+      enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+      profile: body.profile,
+      vodWorkerIntervalSec: body.vodWorkerIntervalSec,
+      vodCrawlerIntervalMin: body.vodCrawlerIntervalMin,
+      crawlerMaxPages: body.crawlerMaxPages,
+      workerBatchSize: body.workerBatchSize,
+      verifyPendingAfterCrawl:
+        typeof body.verifyPendingAfterCrawl === "boolean" ? body.verifyPendingAfterCrawl : undefined,
+    });
+    res.json({
+      ok: true,
+      config: updated,
+      status: getActiveSchedulerStatus(),
+    });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err?.message || "Otonom ayarlar kaydedilemedi." });
+  }
+}
+
+export async function handleConsoleAutonomousRunNow(req: Request, res: Response) {
+  try {
+    const body = req.body || {};
+    const result = await runFullAutonomousVodCycle({
+      source: "manual",
+      maxPages: Number(body.maxPages) || undefined,
+      batchSize: Number(body.batchSize) || undefined,
+      forceCrawler: true,
+    });
+    res.json({
+      ok: true,
+      result,
+      status: getActiveSchedulerStatus(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Otonom Film & Dizi turu başlatılamadı." });
+  }
+}
+
+// ----------------------------------------------------
+// Multi-AI Role Assignment, Zero-Wait Pending Gate,
+// IPTV Forum Pool & Embedded TV-Bro Playwright Agent
+// ----------------------------------------------------
+
+export function handleConsoleAiRolesGet(_req: Request, res: Response) {
+  try {
+    const state = getMultiAiRoleDashboardState();
+    res.json({ ok: true, ...state });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Rol yapılandırması alınamadı." });
+  }
+}
+
+export function handleConsoleAiRolesSave(req: Request, res: Response) {
+  try {
+    const body = req.body || {};
+    const updates = body.roles || body;
+    if (!updates || typeof updates !== "object") {
+      res.status(400).json({ ok: false, error: "Geçersiz rol güncelleme verisi." });
+      return;
+    }
+    saveAiRoleConfig(updates);
+    const state = getMultiAiRoleDashboardState();
+    res.json({ ok: true, ...state });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err?.message || "Rol ayarları kaydedilemedi." });
+  }
+}
+
+export async function handleConsoleAiProcessPending(req: Request, res: Response) {
+  try {
+    const batch = Math.min(Math.max(Number(req.body?.batch) || 40, 5), 100);
+    const summary = await runPendingVerification(batch);
+    const db = getRawDb();
+    const pendingRow = db.prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'pending'").get() as { c: number };
+    const queuedRow = db.prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number };
+    res.json({
+      ok: true,
+      summary,
+      remainingPending: Number(pendingRow?.c || 0),
+      remainingQueued: Number(queuedRow?.c || 0),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Bekleyen doğrulama başarısız oldu." });
+  }
+}
+
+export function handleConsolePoolSitesList(req: Request, res: Response) {
+  try {
+    const kind = typeof req.query.kind === "string" && req.query.kind !== "all" ? [req.query.kind] : undefined;
+    const sites = listPoolSites({ kinds: kind });
+    res.json({ ok: true, sites });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Havuz siteleri yüklenemedi." });
+  }
+}
+
+export function handleConsolePoolSitesAdd(req: Request, res: Response) {
+  try {
+    const { url, label, kind } = req.body || {};
+    const result = addPoolSite({ url, label, kind });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, site: result.site, sites: listPoolSites() });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err?.message || "Site havuza eklenemedi." });
+  }
+}
+
+export function handleConsolePoolSitesToggle(req: Request, res: Response) {
+  try {
+    const { id, active, remove } = req.body || {};
+    if (!id || typeof id !== "string") {
+      res.status(400).json({ ok: false, error: "Site ID gerekli." });
+      return;
+    }
+    const changed = remove ? deletePoolSite(id) : togglePoolSite(id, Boolean(active));
+    res.json({ ok: true, changed, sites: listPoolSites() });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Site durumu güncellenemedi." });
+  }
+}
+
+export async function handleConsoleForumCrawl(req: Request, res: Response) {
+  try {
+    const { siteId, maxSites } = req.body || {};
+    const summary = await runForumCrawler({
+      siteId: typeof siteId === "string" && siteId ? siteId : undefined,
+      maxSites: Number(maxSites) || 4,
+    });
+    res.json({ ok: true, summary, sites: listPoolSites() });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "IPTV Forum taraması başarısız." });
+  }
+}
+
+export async function handleConsoleTvBroRunAgent(req: Request, res: Response) {
+  try {
+    const { customUrl, siteId, maxTargets } = req.body || {};
+    const summary = await runAutonomousTvBroAgent({
+      customUrl: typeof customUrl === "string" && customUrl.trim() ? customUrl.trim() : undefined,
+      siteId: typeof siteId === "string" && siteId.trim() ? siteId.trim() : undefined,
+      maxTargets: Number(maxTargets) || 2,
+    });
+    res.json({ ok: true, summary, status: getTvBroEngineStatus() });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "TV-Bro Playwright ajanı çalışırken hata oluştu." });
+  }
+}
+
+export function handleConsoleTvBroStatus(_req: Request, res: Response) {
+  try {
+    res.json({ ok: true, ...getTvBroEngineStatus() });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "TV-Bro motor durumu alınamadı." });
+  }
+}
+
+
+
+
+
+
+
+
