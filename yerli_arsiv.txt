@@ -1,296 +1,872 @@
-[KANALD] Başlık: Diziler
-Bağlantı: https://www.kanald.com.tr/diziler
-Tür: series
-
-[KANALD] Başlık: D-Shorts
-Bağlantı: https://www.kanald.com.tr/d-shorts-diziler/
-Tür: series
-
-[KANALD] Başlık: T&#xDC;M D&#x130;Z&#x130;LER
-Bağlantı: https://www.kanald.com.tr/diziler
-Tür: series
-
-[KANALD] Başlık: T&#xDC;M D&#x130;Z&#x130;LER
-Bağlantı: https://www.kanald.com.tr/diziler
-Tür: series
-
-[KANALD] Başlık: D SHORTS
-Bağlantı: https://www.kanald.com.tr/d-shorts-diziler/
-Tür: series
-
-[KANALD] Başlık: Giriş Yap
-Bağlantı: https://www.kanald.com.tr/account/login?returnUrl=%2Fdiziler
-Tür: series
-
-[KANALD] Başlık: TÜMÜNÜ GÖR
-Bağlantı: https://www.kanald.com.tr/diziler/arsiv
-Tür: series
-
-[KANALD] Başlık: D&#x130;Z&#x130;LER
-Bağlantı: https://www.kanald.com.tr/diziler
-Tür: series
-
-[KANALD] Başlık: &#x130;ZLEY&#x130;C&#x130; TEMS&#x130;LC&#x130;S&#x130;
-Bağlantı: https://www.kanald.com.tr/izleyici-temsilcisi
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Babanin Evlatlari Izle 2
+Bağlantı: https://yesilcamtv.com.tr/babanin-evlatlari-izle-2/
 Tür: movie
 
-[KANALD] Başlık: HATA BİLDİR
-Bağlantı: https://ticket.subservis.com/?site=kanald&amp;referrer=http%3A%2F%2Fwww.kanald.com.tr%2Fdiziler%3Fpage%3D1
-Tür: series
-
-[KANALD] Başlık: Eski Diziler
-Bağlantı: https://www.kanald.com.tr/diziler/arsiv
-Tür: series
-
-[KANALD] Başlık: Dizi Fragmanlar&#x131;
-Bağlantı: https://www.kanald.com.tr/dizi-fragmanlari
-Tür: series
-
-[KANALD] Başlık: Yeni Diziler
-Bağlantı: https://www.kanald.com.tr/diziler
-Tür: series
-
-[SHOWTV] Başlık: Diziler
-Bağlantı: /diziler
-Tür: series
-
-[SHOWTV] Başlık: Sevdan Bir Ateş
-                                                                                    
-                                                                                                    YENİ BÖLÜM
-                                                                                                    YARIN 20.00
-Bağlantı: /dizi/tanitim/sevdan-bir-ates/3087
-Tür: series
-
-[SHOWTV] Başlık: Kızılcık Şerbeti
-                                                                                    
-                                                                                                    YENİ BÖLÜM
-                                                                                                    CUMA 20.00
-Bağlantı: /dizi/tanitim/kizilcik-serbeti/2875
-Tür: series
-
-[SHOWTV] Başlık: Muhtemel Aşk
-                                                                                    
-                                                                                                    YENİ BÖLÜM
-                                                                                                    PERŞEMBE  20.00
-Bağlantı: /dizi/tanitim/muhtemel-ask/3072
-Tür: series
-
-[SHOWTV] Başlık: Menekşe
-                                                                                    
-                                                                                                    YENİ DİZİ
-                                                                                                    YAKINDA
-Bağlantı: /dizi/tanitim/menekse/3111
-Tür: series
-
-[SHOWTV] Başlık: Tüm Diziler
-Bağlantı: /diziler
-Tür: series
-
-[SHOWTV] Başlık: Arşivdeki Diziler
-Bağlantı: /diziler/arsivdeki-diziler
-Tür: series
-
-[SHOWTV] Başlık: Sevdan Bir Ateş 9. Bölüm Fotoğrafları
-Bağlantı: /show-tv-dizi/galeri/507890-sevdan-bir-ates-9-bolum-fotograflari
-Tür: series
-
-[SHOWTV] Başlık: Sevdan Bir Ateş 9. Bölüm 2. Fragmanı
-Bağlantı: /dizi/fragman/sevdan-bir-ates-9-bolum-2-fragmani/135786
-Tür: series
-
-[SHOWTV] Başlık: Muhtemel Aşk 20. Bölüm 2. Fragmanı
-Bağlantı: /dizi/fragman/muhtemel-ask-20-bolum-2-fragmani/135726
-Tür: series
-
-[SHOWTV] Başlık: Sevdan Bir Ateş 9. Bölüm Fragmanı
-Bağlantı: /dizi/fragman/sevdan-bir-ates-9-bolum-fragmani/135715
-Tür: series
-
-[SHOWTV] Başlık: Kızılcık Şerbeti 145. Bölüm Fotoğrafları
-Bağlantı: /show-tv-dizi/galeri/507880-kizilcik-serbeti-145-bolum-fotograflari
-Tür: series
-
-[SHOWTV] Başlık: Sevdan Bir Ateş 8. Bölüm
-Bağlantı: /dizi/tum_bolumler/sevdan-bir-ates-sezon-1-bolum-8-izle/135714
-Tür: series
-
-[SHOWTV] Başlık: Kızılcık Şerbeti 145. Bölüm 3. Fragmanı
-Bağlantı: /dizi/fragman/kizilcik-serbeti-145-bolum-3-fragmani/135698
-Tür: series
-
-[SHOWTV] Başlık: Kızılcık Şerbeti 145. Bölüm 2. Fragmanı
-Bağlantı: /dizi/fragman/kizilcik-serbeti-145-bolum-2-fragmani/135668
-Tür: series
-
-[SHOWTV] Başlık: Muhtemel Aşk 20. Bölüm Fragmanı
-Bağlantı: /dizi/fragman/muhtemel-ask-20-bolum-fragmani/135654
-Tür: series
-
-[SHOWTV] Başlık: Kızılcık Şerbeti 145. Bölüm Fragmanı
-Bağlantı: /dizi/fragman/kizilcik-serbeti-145-bolum-fragmani/135618
-Tür: series
-
-[SHOWTV] Başlık: Menekşe yakında Show TV&#039;de başlıyor!
-Bağlantı: /dizi/fragman/menekse-yakinda-show-tvde-basliyor/135600
-Tür: series
-
-[SHOWTV] Başlık: Muhtemel Aşk 19. Bölüm
-Bağlantı: /dizi/tum_bolumler/muhtemel-ask-sezon-1-bolum-19-izle/135580
-Tür: series
-
-[SHOWTV] Başlık: Muhtemel Aşk 20. Bölüm 1. Ön İzlemesi
-Bağlantı: /dizi/sahne/muhtemel-ask-20-bolum-1-on-izlemesi/135581
-Tür: series
-
-[SHOWTV] Başlık: Kızılcık Şerbeti 144. Bölüm
-Bağlantı: /dizi/tum_bolumler/kizilcik-serbeti-sezon-5-bolum-144-izle/135617
-Tür: series
-
-[SHOWTV] Başlık: Show TV&#039;nin yeni dizisi Menekşe sete çıktı!
-Bağlantı: /guncel/haber/3921670-show-tv-nin-yeni-dizisi-menekse-sete-cikti
-Tür: series
-
-[SHOWTV] Başlık: Show TV ekranlarında yeni bir günlük dizi başlıyor; Menekşe!
-Bağlantı: /guncel/haber/3920189-show-tv-ekranlarinda-yeni-bir-gunluk-dizi-basliyor-menekse
-Tür: series
-
-[SHOWTV] Başlık: Tümü
-Bağlantı: /diziler
-Tür: series
-
-[SHOWTV] Başlık: Dram
-Bağlantı: /diziler/dram
-Tür: series
-
-[SHOWTV] Başlık: Romantik
-Bağlantı: /diziler/romantik
-Tür: series
-
-[SHOWTV] Başlık: Komedi
-Bağlantı: /diziler/komedi
-Tür: series
-
-[SHOWTV] Başlık: Romantik Komedi
-Bağlantı: /diziler/romantik-komedi
-Tür: series
-
-[SHOWTV] Başlık: Aile
-Bağlantı: /diziler/aile
-Tür: series
-
-[SHOWTV] Başlık: Aksiyon
-Bağlantı: /diziler/aksiyon
-Tür: series
-
-[SHOWTV] Başlık: Polisiye / Suç
-Bağlantı: /diziler/polisiye-suc
-Tür: series
-
-[SHOWTV] Başlık: Gerilim
-Bağlantı: /diziler/gerilim
-Tür: series
-
-[SHOWTV] Başlık: Tarihi / Dönem
-Bağlantı: /diziler/tarihi-donem
-Tür: series
-
-[SHOWTV] Başlık: Gençlik
-Bağlantı: /diziler/genclik
-Tür: series
-
-[SHOWTV] Başlık: Fantastik
-Bağlantı: /diziler/fantastik
-Tür: series
-
-[SHOWTV] Başlık: Macera
-Bağlantı: /diziler/macera
-Tür: series
-
-[SHOWTV] Başlık: Son Bölüm
-Bağlantı: /dizi/tum_bolumler/sevdan-bir-ates-sezon-1-bolum-8-izle/135714
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/sevdan-bir-ates/3087
-Tür: series
-
-[SHOWTV] Başlık: Son Bölüm
-Bağlantı: /dizi/tum_bolumler/kizilcik-serbeti-sezon-5-bolum-144-izle/135617
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/kizilcik-serbeti/2875
-Tür: series
-
-[SHOWTV] Başlık: Son Bölüm
-Bağlantı: /dizi/tum_bolumler/muhtemel-ask-sezon-1-bolum-19-izle/135580
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/muhtemel-ask/3072
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/menekse/3111
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/veliaht/3003
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/bahar/2941
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/cukur/2076
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/icerde/1681
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/siyah-kalp/2974
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/delikanli/3061
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/deha/2975
-Tür: series
-
-[SHOWTV] Başlık: Detaylar
-Bağlantı: /dizi/tanitim/sandik-kokusu/2934
-Tür: series
-
-[SHOWTV] Başlık: Sevdan Bir Ateş
-Bağlantı: /dizi/tanitim/sevdan-bir-ates/3087
-Tür: series
-
-[SHOWTV] Başlık: Kızılcık Şerbeti
-Bağlantı: /dizi/tanitim/kizilcik-serbeti/2875
-Tür: series
-
-[SHOWTV] Başlık: Muhtemel Aşk
-Bağlantı: /dizi/tanitim/muhtemel-ask/3072
-Tür: series
-
-[SHOWTV] Başlık: Menekşe
-Bağlantı: /dizi/tanitim/menekse/3111
-Tür: series
-
-[SHOWTV] Başlık: Sizlere Sorduk
-Bağlantı: /sizlere-sorduk
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Allah Allah Izle
+Bağlantı: https://yesilcamtv.com.tr/allah-allah-izle/
 Tür: movie
 
-[SHOWTV] Başlık: İzleyici Temsilcisi
-Bağlantı: /izleyici-temsilcisi
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Vazgec Gonlum Izle
+Bağlantı: https://yesilcamtv.com.tr/vazgec-gonlum-izle/
 Tür: movie
 
-[SHOWTV] Başlık: Diziler
-Bağlantı: /diziler
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Op Annenin Elini Izle
+Bağlantı: https://yesilcamtv.com.tr/op-annenin-elini-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Yakti Beni Izle
+Bağlantı: https://yesilcamtv.com.tr/yakti-beni-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Bir Damat Araniyor Izle
+Bağlantı: https://yesilcamtv.com.tr/bir-damat-araniyor-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Dusman Izle
+Bağlantı: https://yesilcamtv.com.tr/dusman-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Berdus Izle
+Bağlantı: https://yesilcamtv.com.tr/berdus-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Kara Yazma Izle
+Bağlantı: https://yesilcamtv.com.tr/kara-yazma-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Sabuha Izle
+Bağlantı: https://yesilcamtv.com.tr/sabuha-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Inatci Gelin Izle
+Bağlantı: https://yesilcamtv.com.tr/inatci-gelin-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Kafkas Kartali Izle 2
+Bağlantı: https://yesilcamtv.com.tr/kafkas-kartali-izle-2/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Kavga Var Izle
+Bağlantı: https://yesilcamtv.com.tr/kavga-var-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Sayili Kabadayilar Izle
+Bağlantı: https://yesilcamtv.com.tr/sayili-kabadayilar-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Kezban Izle
+Bağlantı: https://yesilcamtv.com.tr/kezban-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Gelinlik Kizlar Izle
+Bağlantı: https://yesilcamtv.com.tr/gelinlik-kizlar-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Kumarbaz Izle
+Bağlantı: https://yesilcamtv.com.tr/kumarbaz-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Essek Oglum Ve Ben Izle
+Bağlantı: https://yesilcamtv.com.tr/essek-oglum-ve-ben-izle/
+Tür: movie
+
+[Yeşilçam TV] (Yeşilçam / yerli) Başlık: Fatos Sokaklarin Melegi Izle
+Bağlantı: https://yesilcamtv.com.tr/fatos-sokaklarin-melegi-izle/
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.6 Yerli Film 1979 İnek Şaban
+Bağlantı: https://fullhdfilmizlesene.us/inek-saban-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.5 Yerli Film 1980 Devlet Kuşu
+Bağlantı: https://fullhdfilmizlesene.us/devlet-kusu-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.9 Yerli Film 1969 Büyük Yemin
+Bağlantı: https://fullhdfilmizlesene.us/buyuk-yemin-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 0.0 Yerli Film 2006 Aşk Beklemez
+Bağlantı: https://fullhdfilmizlesene.us/ask-beklemez-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 1.0 Yerli Film 1974 Almanya'da Bir Türk Kızı
+Bağlantı: https://fullhdfilmizlesene.us/almanyada-bir-turk-kizi-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 7.0 Yerli Film 1975 Yaşar Ne Yaşar Ne Yaşamaz
+Bağlantı: https://fullhdfilmizlesene.us/yasar-ne-yasar-ne-yasamaz-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.6 Yerli Film 1986 Teyzem
+Bağlantı: https://fullhdfilmizlesene.us/teyzem-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 8.1 Yerli Film 1977 Gülen Gözler
+Bağlantı: https://fullhdfilmizlesene.us/gulen-gozler-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 0.0 Yerli Film 1973 Düşman
+Bağlantı: https://fullhdfilmizlesene.us/dusman-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.8 Yerli Film 1976 İntikam Meleği: Kadın Hamlet
+Bağlantı: https://fullhdfilmizlesene.us/intikam-melegi-kadin-hamlet-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.7 Yerli Film 1975 Nereden Çıktı Bu Velet
+Bağlantı: https://fullhdfilmizlesene.us/nereden-cikti-bu-velet-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 7.4 Yerli Film 1977 Sakar Şakir
+Bağlantı: https://fullhdfilmizlesene.us/sakar-sakir-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.8 Yerli Film 1984 Ortadirek Şaban
+Bağlantı: https://fullhdfilmizlesene.us/ortadirek-saban-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.5 Yerli Film 1987 Kiracı
+Bağlantı: https://fullhdfilmizlesene.us/kiraci-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 7.9 Yerli Film 1978 Kibar Feyzo
+Bağlantı: https://fullhdfilmizlesene.us/kibar-feyzo-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 7.7 Yerli Film 1977 Selvi Boylum Al Yazmalım
+Bağlantı: https://fullhdfilmizlesene.us/selvi-boylum-al-yazmalim-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 7.0 Yerli Film 1988 Düttürü Dünya
+Bağlantı: https://fullhdfilmizlesene.us/dutturu-dunya-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 0.0 Yerli Film 1968 Yasemin'in Tatlı Aşkı
+Bağlantı: https://fullhdfilmizlesene.us/yaseminin-tatli-aski-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 5.9 Yerli Film 1971 Üç Arkadaş
+Bağlantı: https://fullhdfilmizlesene.us/uc-arkadas-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 0.0 Yerli Film 1976 Kader Bağlayınca
+Bağlantı: https://fullhdfilmizlesene.us/kader-baglayinca-izle-1976
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 7.4 Yerli Film 1976 Sahte Kabadayı
+Bağlantı: https://fullhdfilmizlesene.us/sahte-kabadayi-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 8.0 Yerli Film 1975 Sabıkalı
+Bağlantı: https://fullhdfilmizlesene.us/sabikali-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 8.0 Yerli Film 1987 Muhsin Bey
+Bağlantı: https://fullhdfilmizlesene.us/muhsin-bey-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 8.4 Yerli Film 1976 Kapıcılar Kralı Kapicilar Krali
+Bağlantı: https://fullhdfilmizlesene.us/kapicilar-krali-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.5 Yerli Film 1971 Turist Ömer Boğa Güreşçisi
+Bağlantı: https://fullhdfilmizlesene.us/turist-omer-boga-gurescisi-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 7.3 Yerli Film 1982 Çiçek Abbas
+Bağlantı: https://fullhdfilmizlesene.us/cicek-abbas-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 6.7 Yerli Film 1983 Çarıklı Milyoner Çarikli Milyoner
+Bağlantı: https://fullhdfilmizlesene.us/carikli-milyoner-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / yerli) Başlık: 8.6 Yerli Film 1980 Zübük
+Bağlantı: https://fullhdfilmizlesene.us/zubuk-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / orijinal) Başlık: Ölmeden Önce İzle
+Bağlantı: https://fullhdfilmizlesene.us/olmeden-once-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / orijinal) Başlık: 10.0 Murat Gögebakan: Kalbim Yarali 25259 0
+Bağlantı: https://fullhdfilmizlesene.us/murat-gogebakan-kalbim-yarali-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / orijinal) Başlık: 7.9 Deadpool & Wolverine 18082 0
+Bağlantı: https://fullhdfilmizlesene.us/deadpool-wolverine-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / orijinal) Başlık: 6.2 Undefiled 17758 0
+Bağlantı: https://fullhdfilmizlesene.us/undefiled-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / orijinal) Başlık: 6.3 Lord of Misrule 13839 0
+Bağlantı: https://fullhdfilmizlesene.us/lord-of-misrule-izle
+Tür: movie
+
+[FullHD Yeşilçam] (Yeşilçam / orijinal) Başlık: 7.4 Arıcı: Ölüm Kovanı 10696 0
+Bağlantı: https://fullhdfilmizlesene.us/arici-olum-kovani-izle
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / orijinal) Başlık: IMDb En İyiler
+Bağlantı: https://www.hdfilmcehennemi.land/imdb-en-iyiler-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / orijinal) Başlık: Popüler
+Bağlantı: https://www.hdfilmcehennemi.land/populer-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / orijinal) Başlık: Seriler
+Bağlantı: https://www.hdfilmcehennemi.land/boxset-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Çatlı 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/catli-2026-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Recep İvedik 8: Veresiye 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/recep-ivedik-8-veresiye-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Kurtuluş 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/kurtulus-2026-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Son Yemek 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/son-yemek-2026-izle-1/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Siccin 9 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/siccin-9-2026-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Şeytan Çocuk 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/seytan-cocuk-2026-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Sultana 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/sultana-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Başıbozuklar 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/basibozuklar/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Bu İşin Şakası Yok 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/bu-isin-sakasi-yok-izle-1/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Öngörü 2026 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/ongoru-izle-4/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Gönül 2022 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/gonul/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Kağıttan Hayatlar 2021 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/kagittan-hayatlar/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Yarına Tek Bilet 2020 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/yarina-tek-bilet-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Azizler 2021 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/azizler/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Beni Çok Sev 2021 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/beni-cok-sev/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Geçen Yaz 2021 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/gecen-yaz/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Kin 2021 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/kin-2021-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Sen Hiç Ateş Böceği Gördün mü? 2021 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/sen-hic-ates-bocegi-gordun-mu/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Aşkın Kıyameti 2022 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/askin-kiyameti/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Aşıklar Bayramı 2022 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/asiklar-bayrami/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Babamın Kemanı 2022 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/babamin-kemani/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Kal 2022 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/kal-2022-izle/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Özel Ders 2022 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/ozel-ders/
+Tür: movie
+
+[HD Film Cehennemi Yerli] (Türk Sineması / yerli) Başlık: Yolun Açık Olsun 2022 Yerli Film
+Bağlantı: https://www.hdfilmcehennemi.land/film/yolun-acik-olsun/
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Recep İvedik 8: Veresiye 2026
+Bağlantı: https://filmakinesi.biz/film/recep-ivedik-8-veresiye
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD 2 Aile Arasında 2026
+Bağlantı: https://filmakinesi.biz/film/2-aile-arasinda
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Aşk Tesadüfleri Sever 3 2026
+Bağlantı: https://filmakinesi.biz/film/ask-tesadufleri-sever-3
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Son Yemek 2026
+Bağlantı: https://filmakinesi.biz/film/son-yemek
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Çakallarla Dans 8: Şututgart Çıkarması 2026
+Bağlantı: https://filmakinesi.biz/film/cakallarla-dans-8-sututgart-cikarmasi
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD 9.0 Portreler - Cem Karaca Belgeseli 2026
+Bağlantı: https://filmakinesi.biz/film/portreler-cem-karaca-belgeseli
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Gupi ve Gülmeyen Kral 2026
+Bağlantı: https://filmakinesi.biz/film/gupi-ve-gulmeyen-kral
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Şeytan Çocuk 2026
+Bağlantı: https://filmakinesi.biz/film/seytan-cocuk
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Lovitler ile Keloğlan: Mithrasın Sırrı 2026
+Bağlantı: https://filmakinesi.biz/film/lovitler-ile-keloglan-mithrasin-sirri
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Yalanci Komsu 2026
+Bağlantı: https://filmakinesi.biz/film/yalanci-komsu
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD 6.0 Iki Tez Arasinda 2026
+Bağlantı: https://filmakinesi.biz/film/iki-tez-arasinda
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Öngörü 2026
+Bağlantı: https://filmakinesi.biz/film/ongoru
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Cebran 2026
+Bağlantı: https://filmakinesi.biz/film/cebran
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD YEG: A Turkic Folktale 2026
+Bağlantı: https://filmakinesi.biz/film/yeg-a-turkic-folktale
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Hezeyanlar Doğu Demirkol 2026
+Bağlantı: https://filmakinesi.biz/film/hezeyanlar-dogu-demirkol
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Kocamın Avukatıyım 2026
+Bağlantı: https://filmakinesi.biz/film/kocamin-avukatiyim
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Eshar 2026
+Bağlantı: https://filmakinesi.biz/film/eshar
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Son Perde Aşk 2026
+Bağlantı: https://filmakinesi.biz/film/son-perde-ask
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Melodi ve Neşeli Notalar 2026
+Bağlantı: https://filmakinesi.biz/film/melodi-ve-neseli-notalar
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Hannas 3 2026
+Bağlantı: https://filmakinesi.biz/film/hannas-3
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Immersion 2026
+Bağlantı: https://filmakinesi.biz/film/immersion
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD İlk Aşkın Tohumları 2026
+Bağlantı: https://filmakinesi.biz/film/ilk-askin-tohumlari
+Tür: movie
+
+[FilmMakinesi Yerli] (Türk Sineması / orijinal) Başlık: Film HD Kybele&#039;nin Laneti: İstila 2026
+Bağlantı: https://filmakinesi.biz/film/kybelenin-laneti-istila
+Tür: movie
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 6.9 Son Ev 2026
+Bağlantı: https://filmakinesi.biz/film/son-ev
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 7.1 Arzular 2026
+Bağlantı: https://filmakinesi.biz/film/arzular
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 8.9 Grand Theft Auto VI: An Extended Look 2026
+Bağlantı: https://filmakinesi.biz/film/grand-theft-auto-vi-an-extended-look
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 6.7 Alacaklı 2026
+Bağlantı: https://filmakinesi.biz/film/alacakli
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 7.3 Örümcek-Adam: Eve Dönüş 2017
+Bağlantı: https://filmakinesi.biz/film/orumcek-adam-eve-donus
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 7.3 Örümcek Adam 2002
+Bağlantı: https://filmakinesi.biz/film/orumcek-adam
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 5.7 72 Saat 2026
+Bağlantı: https://filmakinesi.biz/film/72-saat
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 6.8 İnanılmaz Örümcek-Adam 2012
+Bağlantı: https://filmakinesi.biz/film/inanilmaz-orumcek-adam
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 8.9 Yerime Geç 2026
+Bağlantı: https://filmakinesi.biz/film/yerime-gec
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 7.4 Örümcek-Adam: Evden Uzakta 2019
+Bağlantı: https://filmakinesi.biz/film/orumcek-adam-evden-uzakta
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 6.9 Apex 2026
+Bağlantı: https://filmakinesi.biz/film/apex
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 6.5 Elize: Bir Kadının Gölgeleri 2026
+Bağlantı: https://filmakinesi.biz/film/elize-bir-kadinin-golgeleri
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 8.4 Başlangıç 2010
+Bağlantı: https://filmakinesi.biz/film/baslangic
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 5.4 Joker: İkili Delilik 2024
+Bağlantı: https://filmakinesi.biz/film/joker-ikili-delilik
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 6.6 İnanılmaz Örümcek-Adam 2 2014
+Bağlantı: https://filmakinesi.biz/film/inanilmaz-orumcek-adam-2
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 6.3 Jurassic World: Yeniden Doğuş 2025
+Bağlantı: https://filmakinesi.biz/film/jurassic-world-yeniden-dogus
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 6.6 Notre Dame&#039;ın Kamburu, Paris&#039;in Ruhu 2026
+Bağlantı: https://filmakinesi.biz/film/notre-damein-kamburu-parisin-ruhu
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 8.5 Kara Şövalye 2008
+Bağlantı: https://filmakinesi.biz/film/kara-sovalye
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 8.4 Örümcek-Adam: Örümcek-Evrenine Geçiş 2023
+Bağlantı: https://filmakinesi.biz/film/orumcek-adam-orumcek-evrenine-gecis
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 5.6 Şüphe Sarmalı 2026
+Bağlantı: https://filmakinesi.biz/film/suphe-sarmali
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 8.5 Yüzüklerin Efendisi: Kralın Dönüşü 2003
+Bağlantı: https://filmakinesi.biz/film/yuzuklerin-efendisi-kralin-donusu
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 7.7 Terminatör 1984
+Bağlantı: https://filmakinesi.biz/film/terminator
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 8.4 Yürüyen Şato 2004
+Bağlantı: https://filmakinesi.biz/film/yuruyen-sato
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Film HD 8.4 Dövüş Kulübü 1999
+Bağlantı: https://filmakinesi.biz/film/dovus-kulubu
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 6.3 The Scandal 2026
+Bağlantı: https://filmakinesi.biz/dizi/the-scandal
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.4 The Mentalist 2008
+Bağlantı: https://filmakinesi.biz/dizi/the-mentalist
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.5 FROM 2022
+Bağlantı: https://filmakinesi.biz/dizi/from
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.7 Rick and Morty 2013
+Bağlantı: https://filmakinesi.biz/dizi/rick-and-morty
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.6 House, M.D. 2004
+Bağlantı: https://filmakinesi.biz/dizi/house-md
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.3 Yellowstone 2018
+Bağlantı: https://filmakinesi.biz/dizi/yellowstone
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.4 Chicago P.D. 2014
+Bağlantı: https://filmakinesi.biz/dizi/chicago-pd
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.2 Dexter 2006
+Bağlantı: https://filmakinesi.biz/dizi/dexter
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 9.0 Breaking Bad 2008
+Bağlantı: https://filmakinesi.biz/dizi/breaking-bad
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.6 Stranger Things 2016
+Bağlantı: https://filmakinesi.biz/dizi/stranger-things
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.2 Shameless 2011
+Bağlantı: https://filmakinesi.biz/dizi/shameless
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 7.6 The Blacklist 2013
+Bağlantı: https://filmakinesi.biz/dizi/the-blacklist
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 7.8 Avatar: The Last Airbender 2024
+Bağlantı: https://filmakinesi.biz/dizi/avatar-the-last-airbender
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.1 Vikingler 2013
+Bağlantı: https://filmakinesi.biz/dizi/vikingler
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.4 Lucifer 2016
+Bağlantı: https://filmakinesi.biz/dizi/lucifer
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.2 Marvel&#039;s The Punisher 2017
+Bağlantı: https://filmakinesi.biz/dizi/marvels-the-punisher
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 7.9 The Walking Dead: Dead City 2023
+Bağlantı: https://filmakinesi.biz/dizi/the-walking-dead-dead-city
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.1 Şüpheli Şahıs 2011
+Bağlantı: https://filmakinesi.biz/dizi/supheli-sahis
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.1 The Walking Dead 2010
+Bağlantı: https://filmakinesi.biz/dizi/the-walking-dead
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 7.6 Homeland 2011
+Bağlantı: https://filmakinesi.biz/dizi/homeland
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 7.3 Özel Harekât Timi 2026
+Bağlantı: https://filmakinesi.biz/dizi/ozel-harekat-timi
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.0 Special Ops: Lioness 2023
+Bağlantı: https://filmakinesi.biz/dizi/special-ops-lioness
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.7 Better Call Saul 2015
+Bağlantı: https://filmakinesi.biz/dizi/better-call-saul
+Tür: series
+
+[Netflix (Açık Ayna)] (Yabancı Dizi / orijinal) Başlık: Dizi HD 8.2 Brooklyn Nine-Nine 2013
+Bağlantı: https://filmakinesi.biz/dizi/brooklyn-nine-nine
+Tür: series
+
+[TOD / beIN (Açık Ayna)] (Platform Dizileri / orijinal) Başlık: Dizi HD Çiçekçi Kiz 2026
+Bağlantı: https://filmakinesi.biz/dizi/cicekci-kiz
+Tür: series
+
+[TOD / beIN (Açık Ayna)] (Platform Dizileri / orijinal) Başlık: Dizi HD Alıkara 2026
+Bağlantı: https://filmakinesi.biz/dizi/alikara
+Tür: series
+
+[TOD / beIN (Açık Ayna)] (Platform Dizileri / orijinal) Başlık: Dizi HD 6.0 Her Şey Mümkün 2026
+Bağlantı: https://filmakinesi.biz/dizi/her-sey-mumkun
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Altı Üstü İstanbul
+Bağlantı: https://www.ddizi.tel/diziler/2171/alti-ustu-istanbul-5-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Anne Yarısı
+Bağlantı: https://www.ddizi.tel/diziler/2185/anne-yarisi-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Başkalarının Hayatı
+Bağlantı: https://www.ddizi.tel/diziler/2186/baskalarinin-hayati-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Bir Başkadır
+Bağlantı: https://www.ddizi.tel/diziler/1840/bir-baskadir-hd03-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Daha 17
+Bağlantı: https://www.ddizi.tel/diziler/2167/daha-17-hd-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Evlilik Güzeldir
+Bağlantı: https://www.ddizi.tel/diziler/2179/evlilik-guzeldir-38-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Gönül Dağı
+Bağlantı: https://www.ddizi.tel/diziler/1838/gonul-dagi-hd8-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Güller ve Günahlar
+Bağlantı: https://www.ddizi.tel/diziler/2129/guller-ve-gunahlar-15-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Güneşin Doğduğu Yer
+Bağlantı: https://www.ddizi.tel/diziler/2183/gunesin-dogdugu-yer-1-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Haysiyet
+Bağlantı: https://www.ddizi.tel/diziler/2180/haysiyet-4-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Kalbim Sana Emanet
+Bağlantı: https://www.ddizi.tel/diziler/2175/kalbim-sana-emanet-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Kızılcık Şerbeti
+Bağlantı: https://www.ddizi.tel/diziler/1952/kizilcik-serbeti-20-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: MasterChef Türkiye 2026
+Bağlantı: https://www.ddizi.tel/diziler/2170/masterchef-turkiye-2026-hd2-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Mehmed: Fetihler Sultanı
+Bağlantı: https://www.ddizi.tel/diziler/2041/mehmed-fetihler-sultani-hd05-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Menekşe
+Bağlantı: https://www.ddizi.tel/diziler/2191/menekse-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Müge Anlı ile Tatlı Sert
+Bağlantı: https://www.ddizi.tel/diziler/1535/muge-anli-ile-tatli-sert-hd-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Muhtemel Aşk
+Bağlantı: https://www.ddizi.tel/diziler/2172/muhtemel-ask-hd1-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Ömür Usta
+Bağlantı: https://www.ddizi.tel/diziler/2187/omur-usta-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Organize İşler Karun Hazinesi
+Bağlantı: https://www.ddizi.tel/diziler/2189/organize-isler-karun-hazinesi-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Seni Tanıyorum
+Bağlantı: https://www.ddizi.tel/diziler/2184/seni-taniyorum-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Sevdan Bir Ateş
+Bağlantı: https://www.ddizi.tel/diziler/2182/sevdan-bir-ates-09-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Sevdiğim Sensin
+Bağlantı: https://www.ddizi.tel/diziler/2160/sevdigim-sensin-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Susuz Yaz
+Bağlantı: https://www.ddizi.tel/diziler/2190/susuz-yaz-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Taşacak Bu Deniz
+Bağlantı: https://www.ddizi.tel/diziler/2127/tasacak-bu-deniz-hd12-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Teşkilat
+Bağlantı: https://www.ddizi.tel/diziler/1856/teskilat-hd09-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Tuzlu Kahve
+Bağlantı: https://www.ddizi.tel/diziler/2176/tuzlu-kahve-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Uzak Şehir
+Bağlantı: https://www.ddizi.tel/diziler/2078/uzak-sehir-52-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Yeraltı
+Bağlantı: https://www.ddizi.tel/diziler/2158/yeralti-9-son-bolum-izle
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Susuz Yaz 3.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93707/susuz-yaz-3-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Tuzlu Kahve 15.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93706/tuzlu-kahve-15-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Anne Yarısı 12.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93705/anne-yarisi-12-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Mehmed Fetihler Sultanı 95.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93704/mehmed-fetihler-sultani-95-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: MasterChef 2026 179.Bölüm 15 Aralık
+Bağlantı: https://www.ddizi.tel/izle/93703/masterchef-2026-179-bolum-izle-15-aralik.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Altı Üstü İstanbul 25.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93699/alti-ustu-istanbul-25-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Uzak Şehir 77.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93698/uzak-sehir-77-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Evlilik Güzeldir 14.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93697/evlilik-guzeldir-14-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: MasterChef 2026 178.Bölüm 14 Aralık
+Bağlantı: https://www.ddizi.tel/izle/93696/masterchef-2026-178-bolum-izle-14-aralik-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Daha 17 29.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93692/daha-17-29-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Ömür Usta 12.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93691/omur-usta-12-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Teşkilat 197.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93690/teskilat-197-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Başkalarının Hayatı 11.Bölüm Final
+Bağlantı: https://www.ddizi.tel/izle/93688/baskalarinin-hayati-11-bolum-izle-final-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Güller ve Günahlar 45.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93687/guller-ve-gunahlar-45-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Gönül Dağı 235.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93686/gonul-dagi-235-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Taşacak Bu Deniz 42.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93684/tasacak-bu-deniz-42-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Kızılcık Şerbeti 150.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93683/kizilcik-serbeti-150-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Sevdiğim Sensin 28.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93678/sevdigim-sensin-28-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Muhtemel Aşk 25.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93677/muhtemel-ask-25-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Güneşin Doğduğu Yer 12.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93676/gunesin-dogdugu-yer-12-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Haysiyet 13.Bölüm Final
+Bağlantı: https://www.ddizi.tel/izle/93675/haysiyet-13-bolum-izle-final-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Yeraltı 26.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93670/yeralti-26-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Sevdan Bir Ateş 14.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93669/sevdan-bir-ates-14-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Halef 43.Bölüm Final
+Bağlantı: https://www.ddizi.tel/izle/93561/halef-43-bolum-izle-final-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Menekşe 7.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93702/menekse-7-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Kalbim Sana Emanet 78.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93701/kalbim-sana-emanet-78-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Müge Anlı 15 Aralık 2026
+Bağlantı: https://www.ddizi.tel/izle/93700/muge-anli-15-aralik-2026-izle.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Menekşe 6.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93695/menekse-6-bolum-izle-hd2.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Kalbim Sana Emanet 77.Bölüm
+Bağlantı: https://www.ddizi.tel/izle/93694/kalbim-sana-emanet-77-bolum-izle-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: Müge Anlı 14 Aralık 2026
+Bağlantı: https://www.ddizi.tel/izle/93693/muge-anli-14-aralik-2026-izle.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: MasterChef 2026 177.Bölüm 13 Aralık
+Bağlantı: https://www.ddizi.tel/izle/93689/masterchef-2026-177-bolum-izle-13-aralik-hd1.htm
+Tür: series
+
+[DDizi] (Yerli Dizi / yerli) Başlık: MasterChef 2026 176.Bölüm 12 Aralık
+Bağlantı: https://www.ddizi.tel/izle/93685/masterchef-2026-176-bolum-izle-12-aralik.htm
+Tür: series
+
+[Show TV] (Yerli Dizi / yerli) Başlık: Kızılcık Şerbeti 150. Bölüm
+Bağlantı: https://www.showtv.com.tr/dizi/tum_bolumler/kizilcik-serbeti-sezon-5-bolum-150-izle/136859
+Tür: series
+
+[Show TV] (Yerli Dizi / yerli) Başlık: Son Bölüm
+Bağlantı: https://www.showtv.com.tr/dizi/tum_bolumler/sevdan-bir-ates-sezon-1-bolum-14-izle/136791
+Tür: series
+
+[Show TV] (Yerli Dizi / yerli) Başlık: Son Bölüm
+Bağlantı: https://www.showtv.com.tr/dizi/tum_bolumler/muhtemel-ask-sezon-1-bolum-25-izle/136822
+Tür: series
+
+[Show TV] (Yerli Dizi / yerli) Başlık: Son Bölüm
+Bağlantı: https://www.showtv.com.tr/dizi/tum_bolumler/menekse-sezon-1-bolum-7-izle/136938
 Tür: series
 

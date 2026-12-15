@@ -38,18 +38,24 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedHash, setCopiedHash] = useState(false);
   const [running, setRunning] = useState(false);
+  const [runningPyMc, setRunningPyMc] = useState(false);
   const [runLogs, setRunLogs] = useState<string[] | null>(null);
-  const [viewCodeTab, setViewCodeTab] = useState<"code" | "platforms" | "locations">("platforms");
+  const [pyStatus, setPyStatus] = useState<any | null>(null);
+  const [viewCodeTab, setViewCodeTab] = useState<"platforms" | "media_crawler_py" | "code" | "locations">("platforms");
 
   useEffect(() => {
     loadSource();
   }, []);
 
-  const loadSource = async () => {
+  const loadSource = async (forceRefresh = false) => {
     try {
       setLoading(true);
-      const res = await api.getCoreEngineSource();
+      const [res, py] = await Promise.all([
+        api.getCoreEngineSource(forceRefresh),
+        api.getMediaCrawlerPyStatus(forceRefresh).catch(() => null),
+      ]);
       setData(res);
+      if (py) setPyStatus(py);
     } catch (err: any) {
       showToast(err.message, "err");
     } finally {
@@ -76,19 +82,38 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
   const handleRunEngine = async () => {
     try {
       setRunning(true);
-      setRunLogs(["Çekirdek Akış Motoru (core streamENGİNE.py) başlatılıyor..."]);
+      setRunLogs(["CossTMEngine (D-Smart Go, Digiturk/TOD, Turkcell TV+, Netflix, Gain, BluTV) başlatılıyor..."]);
       const res = await api.runTask("core_engine", { maxPages: 2 });
-      if (res.result?.logs) {
-        setRunLogs(res.result.logs);
-      } else {
-        setRunLogs(["Tarama tamamlandı.", JSON.stringify(res.result || {}, null, 2)]);
-      }
-      showToast("Çekirdek Akış Motoru taraması tamamlandı!", "ok");
+      setRunLogs([
+        res.message || "CossTMEngine taraması tamamlandı.",
+        `Taranan sayfa: ${res.result?.pagesScanned ?? 0} · Keşfedilen: ${res.result?.itemsDiscovered ?? 0} · Eklenen akış: ${res.result?.streamsAdded ?? 0}`,
+      ]);
+      await loadSource(true);
+      showToast(res.message || "CossTMEngine taraması tamamlandı!", "ok");
     } catch (err: any) {
       setRunLogs((prev) => [...(prev || []), `Hata: ${err.message}`]);
       showToast(err.message, "err");
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleRunMediaCrawlerPy = async () => {
+    try {
+      setRunningPyMc(true);
+      setRunLogs(["Bağımsız media_crawler.py modülü başlatılıyor..."]);
+      const res = await api.runMediaCrawlerPy({ pages: 1, enqueue: true });
+      setRunLogs([
+        res.message,
+        ...(res.items || []).slice(0, 10).map((it) => `[${it.platform}] ${it.title} (${it.audio_lang}) -> ${it.link}`),
+      ]);
+      await loadSource(true);
+      showToast(res.message, "ok");
+    } catch (err: any) {
+      setRunLogs((prev) => [...(prev || []), `Hata: ${err.message}`]);
+      showToast(err.message || "media_crawler.py çalıştırılamadı", "err");
+    } finally {
+      setRunningPyMc(false);
     }
   };
 
@@ -103,14 +128,14 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
             </div>
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">
-                Çekirdek Akış Motoru
+                CossTMEngine &amp; Bağımsız media_crawler.py
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold flex items-center gap-1">
                   <ShieldCheck className="h-3 w-3" />
-                  GitHub Orijinal Dosyası
+                  D-Smart / Digiturk / TOD / TV+
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
-                GitHub'dan çekilen <code className="text-emerald-400 font-mono">core streamENGİNE.py</code> dosyasının korunan tam sürümü
+                <code className="text-emerald-400 font-mono">core_stream_engine.py</code> + bağımsız <code className="text-blue-400 font-mono">media_crawler.py</code> modülü
               </p>
             </div>
           </div>
@@ -128,19 +153,19 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
             <div className="flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
               <span className="font-semibold text-emerald-300">
-                Dosya İçeriği Birebir Korunmaktadır (Değiştirilmedi)
+                Açık Ayna + TV-Bro + Çerez Kasası Platform Motoru Aktif
               </span>
             </div>
             <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
-              <span>{data?.sizeBytes || 3793} bayt</span>
+              <span>{data?.sizeBytes || 0} bayt</span>
               <span>•</span>
-              <span>{data?.lineCount || 86} satır</span>
+              <span>{data?.lineCount || 0} satır</span>
             </div>
           </div>
 
           <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-emerald-500/20 pt-2 text-[11px] font-mono text-slate-400">
             <span className="truncate">
-              SHA256: <code className="text-slate-300">{data?.sha256 || "9019c1a015aae688bd74b8e939833a613a2cd00da41c193408a549502ef01b34"}</code>
+              SHA256: <code className="text-slate-300">{data?.sha256 || "..."}</code>
             </span>
             <button
               onClick={copyHash}
@@ -153,7 +178,7 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-2 mt-4 border-b border-white/5 pb-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 mt-4 border-b border-white/5 pb-2 text-xs">
           <button
             onClick={() => setViewCodeTab("platforms")}
             className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 ${
@@ -163,7 +188,18 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
             }`}
           >
             <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-            Hedef Platformlar ({data?.platforms.length || 6})
+            Platformlar ({data?.platforms.length || 6})
+          </button>
+          <button
+            onClick={() => setViewCodeTab("media_crawler_py")}
+            className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 ${
+              viewCodeTab === "media_crawler_py"
+                ? "bg-slate-800 text-white font-semibold"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Play className="h-3.5 w-3.5 text-blue-400" />
+            media_crawler.py ({pyStatus?.archiveCount || 0})
           </button>
           <button
             onClick={() => setViewCodeTab("code")}
@@ -174,7 +210,7 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
             }`}
           >
             <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-            Kaynak Kod (Orijinal .py)
+            Kaynak Kod (.py)
           </button>
           <button
             onClick={() => setViewCodeTab("locations")}
@@ -185,16 +221,23 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
             }`}
           >
             <Layers className="h-3.5 w-3.5 text-indigo-400" />
-            Yerleştirilen Konumlar (5 Ayna)
+            Modül Konumları
           </button>
         </div>
 
         {/* Tab Content Body */}
         <div className="flex-1 overflow-y-auto py-3 space-y-4 pr-1">
+          {loading && !data ? (
+            <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+              <span>Motor verileri yükleniyor…</span>
+            </div>
+          ) : null}
+
           {viewCodeTab === "platforms" && (
             <div className="space-y-2">
               <p className="text-xs text-slate-400">
-                <code>core streamENGİNE.py</code> dosyasının <code>target_platforms</code> değişkeninde tanımlanmış ve kazıma motoruna bağlanan platformlar:
+                D-Smart Go, Digiturk / beIN / TOD, Turkcell TV+, Netflix, Gain ve BluTV platformları için anlık aktif veritabanı yayın sayıları:
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                 {(data?.platforms || []).map((p) => (
@@ -207,8 +250,8 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
                         <span className="text-xs font-bold text-white">{p.name}</span>
                         <div className="text-[11px] text-slate-400 mt-0.5">{p.category}</div>
                       </div>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-white/5">
-                        {p.activeCount > 0 ? `${p.activeCount} Aktif Yayın` : "Taranıyor"}
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-white/5 tabular-nums">
+                        {p.activeCount > 0 ? `${p.activeCount} Aktif Yayın` : "Hazır / 0"}
                       </span>
                     </div>
                     <div className="mt-2.5 pt-2 border-t border-white/5 flex items-center justify-between text-[11px] font-mono">
@@ -221,7 +264,7 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
                         {p.url}
                         <ExternalLink className="h-2.5 w-2.5 shrink-0" />
                       </a>
-                      <span className="text-emerald-400 text-[10px]">Aktif</span>
+                      <span className="text-emerald-400 text-[10px]">Aktif Hedef</span>
                     </div>
                   </div>
                 ))}
@@ -229,10 +272,44 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
             </div>
           )}
 
+          {viewCodeTab === "media_crawler_py" && (
+            <div className="space-y-3">
+              <div className="p-3.5 rounded-xl border border-blue-500/25 bg-blue-500/10 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs space-y-1">
+                  <div className="font-bold text-white">Bağımsız media_crawler.py Modülü</div>
+                  <div className="text-slate-300 font-mono text-[11px]">
+                    {pyStatus?.exists ? `Hazır (${pyStatus.lineCount} satır)` : "Bulunamadı"} · Arşiv: {pyStatus?.archiveFile || "yerli_arsiv.txt"} ({pyStatus?.archiveCount || 0} kayıt)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRunMediaCrawlerPy}
+                  disabled={runningPyMc}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {runningPyMc ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                  <span>media_crawler.py Bağımsız Çalıştır</span>
+                </button>
+              </div>
+              {pyStatus?.archivePreview?.length > 0 && (
+                <div className="rounded-xl border border-white/10 bg-black/60 p-3 space-y-1.5 max-h-60 overflow-y-auto font-mono text-[11px]">
+                  {pyStatus.archivePreview.slice(0, 20).map((it: any, idx: number) => (
+                    <div key={idx} className="flex items-center justify-between gap-2 border-b border-white/5 pb-1 last:border-0">
+                      <span className="text-slate-200 truncate">[{it.platform}] {it.title}</span>
+                      <a href={it.link} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline shrink-0">
+                        Aç
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {viewCodeTab === "code" && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs text-slate-400 pb-1">
-                <span>Dosya: <code className="text-white font-mono">core streamENGİNE.py</code> (86 Satır, Python 3)</span>
+                <span>Dosya: <code className="text-white font-mono">src/lib/core_stream_engine.py</code></span>
                 <button
                   onClick={copyCode}
                   className="flex items-center gap-1 text-slate-300 hover:text-white transition-colors font-mono"
@@ -250,7 +327,7 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
           {viewCodeTab === "locations" && (
             <div className="space-y-2">
               <p className="text-xs text-slate-400">
-                Dosyanın sistem genelinde hiçbir şekilde kaybolmaması ve her betikten çağrılabilmesi için yerleştirildiği 5 ayna konumu:
+                Aktif Python motor dosyalarının sistemdeki modül konumları:
               </p>
               <div className="space-y-2 pt-1">
                 {(data?.locations || []).map((loc) => (
@@ -267,7 +344,7 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
                         {loc.path}
                       </code>
                       <span className="text-[10px] text-emerald-400 font-bold px-1.5 py-0.5 bg-emerald-500/10 rounded">
-                        Mevcut
+                        {loc.exists ? "Mevcut" : "Eksik"}
                       </span>
                     </div>
                   </div>
@@ -306,7 +383,7 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
         <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
           <a
             href="/download/core-stream-engine.py"
-            download="core streamENGİNE.py"
+            download="core_stream_engine.py"
             className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900 hover:bg-slate-800 text-slate-200 px-3.5 py-2 text-xs font-semibold transition-colors"
           >
             <Download className="h-3.5 w-3.5 text-blue-400" />
@@ -327,7 +404,7 @@ export function CoreEngineModal({ onClose, showToast }: Props) {
               ) : (
                 <>
                   <Play className="h-3.5 w-3.5 fill-current" />
-                  Çekirdek Motoru Çalıştır
+                  CossTMEngine Çalıştır
                 </>
               )}
             </button>

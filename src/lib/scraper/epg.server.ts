@@ -65,6 +65,45 @@ export async function syncEpg(limitPerSource = 4000) {
       rows.push({ channel_key: normKey(chName), channel_name: chName, title, description: desc, start_at: start, stop_at: stop });
     }
 
+    const uniqueNames = Array.from(new Set(rows.map((r) => r.channel_name))).slice(0, 40);
+    if (uniqueNames.length > 0) {
+      try {
+        const { runRoleStructuredTask } = await import("./ai-router.server");
+        const epgAi = await runRoleStructuredTask<{
+          mappings?: Array<{ sourceName: string; canonicalName: string; channelKey: string }>;
+        }>(
+          "epg_matcher",
+          "Verilen XMLTV kanal adlarını Türkiye/uluslararası standart kanal anahtarlarına eşle.",
+          `Kanallar: ${JSON.stringify(uniqueNames)}\nJSON: {"mappings": [{"sourceName": string, "canonicalName": string, "channelKey": string}]}`,
+          () => ({
+            mappings: uniqueNames.map((n) => ({
+              sourceName: n,
+              canonicalName: n,
+              channelKey: normKey(n),
+            })),
+          })
+        );
+        const mapBySource = new Map<string, { canonicalName: string; channelKey: string }>();
+        for (const m of epgAi.data?.mappings || []) {
+          if (m?.sourceName && m?.channelKey) {
+            mapBySource.set(m.sourceName, {
+              canonicalName: m.canonicalName || m.sourceName,
+              channelKey: normKey(m.channelKey) || normKey(m.sourceName),
+            });
+          }
+        }
+        for (const r of rows) {
+          const hit = mapBySource.get(r.channel_name);
+          if (hit && hit.channelKey.length >= 2) {
+            r.channel_key = hit.channelKey;
+            r.channel_name = hit.canonicalName;
+          }
+        }
+      } catch {
+        /* fallback to deterministic normKey */
+      }
+    }
+
     for (let i = 0; i < rows.length; i += 500) {
       await supabaseAdmin.from("epg_programs").upsert(rows.slice(i, i + 500) as never, { onConflict: "channel_key,start_at" });
     }

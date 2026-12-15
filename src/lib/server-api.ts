@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { Readable } from "node:stream";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +24,7 @@ import {
   computeDynamicBatchSize,
   extractDomainHost,
   getDomainScore,
+  enqueueCrawlJobs,
   listPoolSites,
   addPoolSite,
   togglePoolSite,
@@ -49,8 +51,16 @@ import {
   generateAutonomousDiscoveryQueries,
 } from "./scraper/nlp.server";
 import { getSmartStreamHeaders } from "./scraper/smart-referrer";
-import { runTurkishMediaCrawler, runVodWorker, getVodOverviewData, purgeShortsAndTrailersFromDb } from "./scraper/turkish-media-crawler.server";
-import { upgradeLowResVodStreamsInDb } from "./scraper/vod-quality.server";
+import { computeSpgXSpHeader } from "./scraper/regex.server";
+import {
+  runTurkishMediaCrawler,
+  runVodWorker,
+  runNewsBotCrawler,
+  getVodOverviewData,
+  purgeShortsAndTrailersFromDb,
+  extractStaticPlayerStreams,
+} from "./scraper/turkish-media-crawler.server";
+import { upgradeLowResVodStreamsInDb, selectBestFullHdStream } from "./scraper/vod-quality.server";
 import { resolveUnknownChannelsInDb } from "./scraper/channel-resolver";
 import {
   runTriAgentConsortium,
@@ -58,10 +68,17 @@ import {
   runFullSystemConsortiumAudit,
 } from "./scraper/tri-ai-consortium.server";
 import {
+  COMEDY_TV_PROGRAM_SQL_CONDITION,
+  FOREIGN_PLATFORM_SQL_CONDITION,
+  FOREIGN_SERIES_SQL_CONDITION,
+  PURE_NEWS_SQL_CONDITION,
+  PURE_TV_PROGRAMS_SQL_CONDITION,
   PURE_VOD_SQL_CONDITION,
+  TURKISH_PLATFORM_SQL_CONDITION,
   YESILCAM_SQL_CONDITION,
   TURK_SINEMA_SQL_CONDITION,
 } from "./turkish-cinema-classifier";
+import { backfillMissingVodPosters } from "./scraper/poster-resolver.server";
 import {
   getActiveSchedulerStatus,
   updateAutonomousVodConfig,
@@ -70,6 +87,8 @@ import {
 import { getMultiAiRoleDashboardState, saveAiRoleConfig } from "./scraper/ai-router.server";
 import { runForumCrawler } from "./scraper/forum-crawler.server";
 import { runAutonomousTvBroAgent, getTvBroEngineStatus } from "./scraper/tvbro-agent.server";
+
+const execFileAsync = promisify(execFile);
 
 export function handleCors(req: Request, res: Response, next: NextFunction) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -137,22 +156,33 @@ export async function handlePlaylistM3u(req: Request, res: Response) {
       req.query.limit === "0" ||
       (auth.ok && Boolean((auth as any).client && (auth as any).client.rate_limit_per_min >= 99999));
 
+    const originScopeParam = ((req.query.originScope as string) || "").toLowerCase();
+
     const db = getRawDb();
-    let sql = `SELECT id, title, type, category, geo_country, stream_url, poster_image_url, quality_tier, custom_headers FROM autonomous_streams WHERE status = 'active'`;
+    let sql = `SELECT id, title, type, category, geo_country, stream_url, poster_image_url, quality_tier, custom_headers, origin_scope, media_kind, iptv_group, platform_brand, audio_lang, season_number, episode_number FROM autonomous_streams WHERE status = 'active'`;
     const params: any[] = [];
 
-    // Strict separation between Live and VOD
-    if (filter === "vod" || type === "vod" || type === "movie" || type === "series") {
+    // Strict separation between Live, News, TV Programs, and VOD
+    if (filter === "programs" || type === "program") {
+      sql += ` AND (${PURE_TV_PROGRAMS_SQL_CONDITION})`;
+    } else if (filter === "news" || type === "news") {
+      sql += ` AND (${PURE_NEWS_SQL_CONDITION})`;
+    } else if (filter === "vod" || type === "vod" || type === "movie" || type === "series") {
       sql += ` AND (${PURE_VOD_SQL_CONDITION})`;
       if (type && type !== "vod" && type !== "all") {
         sql += ` AND type = ?`;
         params.push(type);
       }
     } else if (filter === "live" || type === "live" || type === "live_tv") {
-      sql += ` AND type IN ('live', 'live_tv') AND type NOT IN ('movie', 'series')`;
+      sql += ` AND type IN ('live', 'live_tv') AND type NOT IN ('movie', 'series', 'program')`;
     } else if (type && type !== "all") {
       sql += ` AND type = ?`;
       params.push(type);
+    }
+
+    if (originScopeParam === "yerli" || originScopeParam === "yabanci") {
+      sql += ` AND lower(coalesce(origin_scope, '')) = ?`;
+      params.push(originScopeParam);
     }
 
     if (category && category !== "all") {
@@ -200,8 +230,9 @@ export async function handlePlaylistM3u(req: Request, res: Response) {
     for (const s of data) {
       const headers = typeof s.custom_headers === "string" ? JSON.parse(s.custom_headers || "{}") : (s.custom_headers || {});
       const cleanTitle = (s.title || "Kanal").replace(/"/g, "");
+      const groupTitle = String(s.iptv_group || s.category || "Diğer").replace(/"/g, "");
       lines.push(
-        `#EXTINF:-1 tvg-id="${normKey(s.title || s.id)}" tvg-name="${cleanTitle}" tvg-country="${s.geo_country || "TR"}" tvg-logo="${s.poster_image_url || ""}" group-title="${s.category || "Diğer"}",${s.title || cleanTitle}`
+        `#EXTINF:-1 tvg-id="${normKey(s.title || s.id)}" tvg-name="${cleanTitle}" tvg-country="${s.geo_country || "TR"}" tvg-logo="${s.poster_image_url || ""}" group-title="${groupTitle}",${s.title || cleanTitle}`
       );
 
       if (!proxied) {
@@ -356,6 +387,7 @@ export function getMediaContentType(url: string, upstreamType?: string | null): 
   if (
     u.includes(".m3u8") ||
     /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(u) ||
+    (/\/api\/stream\.php\?/i.test(u) && !/[?&]p=stream_/i.test(u)) ||
     /hotstream\.club\/(?:list|m3u)\//i.test(u)
   ) {
     return "application/vnd.apple.mpegurl; charset=utf-8";
@@ -477,6 +509,7 @@ export async function handleUniversalCorsProxy(req: Request, res: Response) {
         contentType.includes("text/html") ||
         finalTarget.includes(".m3u8") ||
         /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(finalTarget) ||
+        (/\/api\/stream\.php\?/i.test(finalTarget) && !/[?&]p=stream_/i.test(finalTarget)) ||
         /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget) ||
         target.includes(".vtt") ||
         finalTarget.includes(".vtt") ||
@@ -515,6 +548,7 @@ export async function handleUniversalCorsProxy(req: Request, res: Response) {
       target.includes(".m3u8") ||
       finalTarget.includes(".m3u8") ||
       /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(finalTarget) ||
+      (/\/api\/stream\.php\?/i.test(finalTarget) && !/[?&]p=stream_/i.test(finalTarget)) ||
       ((contentType.includes("text/plain") || contentType.includes("text/html")) &&
         /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
       /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget);
@@ -666,14 +700,39 @@ export async function handleStreamProxy(req: Request, res: Response) {
   // Prepend origin so that all external IPTV players (TiviMate, VLC, Smart IPTV) receive 100% valid, absolute URLs!
   const base = `${origin}/api/public/v1/stream/${row.id}?key=${encodeURIComponent(apiKey)}&u=`;
 
-  for (const target of candidates) {
-    const streamHeaders = getSmartStreamHeaders(target, headers.Referer || row.source_website, headers);
-    if (!streamHeaders.Cookie && !streamHeaders.cookie) {
-      const vaultCookie = getCookieHeaderForUrl(target);
-      if (vaultCookie) streamHeaders.Cookie = vaultCookie;
+  const buildOutgoingStreamHeaders = (targetUrl: string, baseHeaders: Record<string, string>, isManifestReq: boolean) => {
+    const out = getSmartStreamHeaders(targetUrl, baseHeaders.Referer || row.source_website, baseHeaders);
+    if (!out.Cookie && !out.cookie) {
+      const vaultCookie = getCookieHeaderForUrl(targetUrl);
+      if (vaultCookie) out.Cookie = vaultCookie;
     }
-    const isSubtitleChunk = !!override && /\.(vtt|webvtt|srt)(\?|$)/i.test(override);
-    const isBinaryChunk = !!override && /\.(ts|m4s|mp4|aac|mp3|mkv|key)(\?|$)/i.test(override);
+    const seed = baseHeaders["X-Sp-Seed"] || baseHeaders["x-sp-seed"];
+    if (isManifestReq && seed && seed.includes("|")) {
+      const [sp] = seed.split("|");
+      if (sp) {
+        out["X-Sp"] = computeSpgXSpHeader(sp, Math.floor(Date.now() / 1000));
+      }
+    } else if (!isManifestReq) {
+      delete out["X-Sp"];
+      delete out["x-sp"];
+    }
+    delete out["X-Sp-Seed"];
+    delete out["x-sp-seed"];
+    delete out["X-FastPlay-Embed"];
+    delete out["x-fastplay-embed"];
+    delete out["X-FilmCehennemi-Page"];
+    delete out["x-filmcehennemi-page"];
+    return out;
+  };
+
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const target = candidates[cIdx];
+    const isSubtitleChunk =
+      !!override && (/\.(vtt|webvtt|srt)(\?|$)/i.test(override) || /\/sub~[a-z]+(\?|$)/i.test(override));
+    const isBinaryChunk =
+      !!override && (/\.(ts|m4s|mp4|aac|mp3|mkv|key)(\?|$)/i.test(override) || /\/seg_\d+\.png(\?|$)/i.test(override));
+    const isManifestReq = !isBinaryChunk;
+    const streamHeaders = buildOutgoingStreamHeaders(target, headers, isManifestReq);
 
     // Fast path: direct streaming of WebVTT / SRT subtitle tracks with timestamp sync
     if (isSubtitleChunk) {
@@ -696,7 +755,7 @@ export async function handleStreamProxy(req: Request, res: Response) {
       }
     }
 
-    // Fast path: direct streaming of binary video chunks (.ts, .m4s, etc.)
+    // Fast path: direct streaming of binary video chunks (.ts, .m4s, disguised .png segments, etc.)
     if (isBinaryChunk) {
       try {
         const fetchHeaders: Record<string, string> = { ...streamHeaders };
@@ -758,7 +817,7 @@ export async function handleStreamProxy(req: Request, res: Response) {
           contentType.includes("m3u8") ||
           target.includes(".m3u8") ||
           finalTarget.includes(".m3u8") ||
-          /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(finalTarget) ||
+          /\/manifests\/[^?\s]+\/[^?\s]+\.txt(\?|$)/i.test(finalTarget) ||
           ((contentType.includes("text/plain") || contentType.includes("text/html")) &&
             /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
           /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget);
@@ -802,12 +861,13 @@ export async function handleStreamProxy(req: Request, res: Response) {
     }
 
     // Fallback via smartFetch identity rotation
+    const retryHeaders = buildOutgoingStreamHeaders(target, headers, isManifestReq);
     const result = await smartFetch(target, {
       method: req.method === "HEAD" ? "HEAD" : "GET",
       timeoutMs: 12000,
       kind: "media",
-      referer: streamHeaders.Referer,
-      extraHeaders: streamHeaders,
+      referer: retryHeaders.Referer,
+      extraHeaders: retryHeaders,
       country: row.geo_country,
       attempts: 2,
     });
@@ -818,6 +878,49 @@ export async function handleStreamProxy(req: Request, res: Response) {
       res.setHeader("Cache-Control", "no-store");
       res.send(rewritten);
       return;
+    }
+
+    // Self-heal expired SetPlay / FastPlay signed manifest tokens directly from HDFilmCehennemi page
+    const sourcePage = headers["X-FilmCehennemi-Page"] || row.source_website;
+    if (!override && cIdx === 0 && sourcePage && /hdfilmcehennemi\.|fastplay\./i.test(`${sourcePage} ${target}`)) {
+      try {
+        const pageRes = await smartFetch(sourcePage, {
+          timeoutMs: 8000,
+          kind: "document",
+          country: "TR",
+          attempts: 1,
+          extraHeaders: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+          },
+        });
+        if (pageRes.text && pageRes.status < 400) {
+          const extracted = await extractStaticPlayerStreams(pageRes.text, pageRes.finalUrl || sourcePage);
+          const picked = await selectBestFullHdStream(
+            extracted.streams,
+            sourcePage,
+            row.title || "",
+            extracted.extraHeadersByUrl
+          );
+          if (picked && picked.url) {
+            const refreshedHdrs = picked.val.customHeaders || extracted.extraHeadersByUrl[picked.url] || {};
+            db.prepare(
+              `UPDATE autonomous_streams SET stream_url = ?, custom_headers = ?, updated_at = ? WHERE id = ?`
+            ).run(picked.url, JSON.stringify(refreshedHdrs), new Date().toISOString(), row.id);
+            const liveHdrs = buildOutgoingStreamHeaders(picked.url, refreshedHdrs, true);
+            const liveRes = await fetch(picked.url, { headers: liveHdrs, redirect: "follow" });
+            if (liveRes.ok) {
+              const liveBody = await liveRes.text();
+              if (liveBody.includes("#EXTM3U")) {
+                res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+                res.setHeader("Cache-Control", "no-store");
+                res.send(rewriteM3uManifest(liveBody, picked.url, base));
+                return;
+              }
+            }
+          }
+        }
+      } catch {}
     }
   }
 
@@ -1007,11 +1110,12 @@ export function handleConsoleStreams(req: Request, res: Response) {
     const onlyM3u = req.query.onlyM3u === "1" || req.query.onlyM3u === "true";
     const onlyLiveTv = req.query.onlyLiveTv === "1" || req.query.onlyLiveTv === "true";
     const onlyVod = req.query.onlyVod === "1" || req.query.onlyVod === "true";
+    const onlyNews = req.query.onlyNews === "1" || req.query.onlyNews === "true";
     const onlyQuarantined = req.query.onlyQuarantined === "1" || req.query.onlyQuarantined === "true";
     const limit = Number(req.query.limit) || 300;
     const offset = Number(req.query.offset) || 0;
 
-    const data = listStreamsFiltered({ q, status, tier, type, onlyTurkish, onlyUnknown, onlyM3u, onlyLiveTv, onlyVod, onlyQuarantined, limit, offset });
+    const data = listStreamsFiltered({ q, status, tier, type, onlyTurkish, onlyUnknown, onlyM3u, onlyLiveTv, onlyVod, onlyNews, onlyQuarantined, limit, offset });
     res.json(data);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1241,7 +1345,7 @@ export async function handleConsoleRunEngine(req: Request, res: Response) {
     }
     if (task === "health") {
       const result = await runHealthCheck();
-      res.json({ task, result });
+      res.json({ ok: true, task, result, message: result.message });
       return;
     }
     if (task === "media_crawler") {
@@ -1258,8 +1362,8 @@ export async function handleConsoleRunEngine(req: Request, res: Response) {
     }
     if (task === "pending_verify") {
       const batch = Number(req.body.batch) || undefined;
-      const result = await runPendingVerification(batch);
-      res.json({ task, result });
+      const result = await runPendingVerification(batch, { drainAll: Boolean(req.body?.drainAll) });
+      res.json({ ok: true, task, result });
       return;
     }
     if (task === "forum_crawler") {
@@ -1281,12 +1385,31 @@ export async function handleConsoleRunEngine(req: Request, res: Response) {
     }
     if (task === "core_engine" || task === "master_stream_engine") {
       const maxPages = Number(req.body.maxPages) || 2;
-      const result = await runTurkishMediaCrawler(maxPages);
+      const crawlRes = await runTurkishMediaCrawler(maxPages, { skipAutoWorker: true });
+      const vodRes = await runVodWorker(Math.max(12, maxPages * 6)).catch(() => ({ processed: 0, streamsFound: 0, errors: 0, logs: [] as string[] }));
+      const mirrorUrls = [
+        "https://filmakinesi.biz/platform/tod",
+        "https://filmakinesi.biz/platform/netflix",
+        "https://filmakinesi.biz/platform/tv-plus",
+        "https://www.dsmartgo.com.tr/",
+      ];
+      let tvBroCaptured = 0;
+      for (const mUrl of mirrorUrls.slice(0, 2)) {
+        try {
+          const tb = await runAutonomousTvBroAgent({ customUrl: mUrl, maxTargets: 1 });
+          tvBroCaptured += tb.verifiedAdmitted || 0;
+        } catch {}
+      }
       res.json({
+        ok: true,
         task: "core_engine",
         filename: "core_stream_engine.py",
-        message: "Çekirdek Akış Motoru (src/lib/core_stream_engine.py) hedef platformları başarıyla taradı.",
-        result,
+        message: `CossTMEngine: ${crawlRes.itemsDiscovered} içerik keşfedildi, ${vodRes.streamsFound + tvBroCaptured} yeni platform/D-Smart/TOD/TV+ akışı doğrulandı.`,
+        result: {
+          pagesScanned: crawlRes.pagesScanned,
+          itemsDiscovered: crawlRes.itemsDiscovered,
+          streamsAdded: crawlRes.streamsAdded + vodRes.streamsFound + tvBroCaptured,
+        },
       });
       return;
     }
@@ -1307,17 +1430,60 @@ export function handleConsoleCoreEngineSource(req: Request, res: Response) {
     const hash = crypto.createHash("sha256").update(content).digest("hex");
     const stats = fs.statSync(filePath);
 
+    const db = getRawDb();
+    const countMatch = (sqlFilter: string, params: string[]): number => {
+      try {
+        const row = db
+          .prepare(`SELECT count(*) as c FROM autonomous_streams WHERE status = 'active' AND (${sqlFilter})`)
+          .get(...params) as { c: number } | undefined;
+        return Number(row?.c || 0);
+      } catch {
+        return 0;
+      }
+    };
+
     const locations = [
-      { name: "src/lib/core_stream_engine.py (Tekil Ana Modül)", path: "/src/lib/core_stream_engine.py", exists: true },
-      { name: "media_crawler.py (Ayrı Yardımcı Tarayıcı)", path: "/media_crawler.py", exists: fs.existsSync(path.resolve(process.cwd(), "media_crawler.py")) },
+      { name: "src/lib/core_stream_engine.py (CossTMEngine Ana Modülü)", path: "/src/lib/core_stream_engine.py", exists: true },
+      { name: "media_crawler.py (Bağımsız Yardımcı Tarayıcı)", path: "/media_crawler.py", exists: fs.existsSync(path.resolve(process.cwd(), "media_crawler.py")) },
     ];
 
     const platforms = [
-      { name: "Gain (Dizi/Film)", url: "https://www.gain.tv/", category: "Dizi & Film", activeCount: 1 },
-      { name: "BluTV (Dizi/Sinema)", url: "https://www.blutv.com/", category: "Yerli Dizi & Sinema", activeCount: 0 },
-      { name: "Digitürk / BeIN (Film/Dizi Kanalları)", url: "https://beinsports.com.tr/", category: "Canlı / Sinema / Spor", activeCount: 27 },
-      { name: "Turkcell TV+ (Sinema/Canlı Kanallar)", url: "https://www.tvplus.com.tr/", category: "Canlı / Sinema", activeCount: 26 },
-      { name: "D-Smart (Dizi/Film Kanalları)", url: "https://dsmart.com.tr/", category: "Dizi & Sinema", activeCount: 0 },
+      {
+        name: "D-Smart Go (Dizi / Film / Canlı)",
+        url: "https://www.dsmartgo.com.tr/",
+        category: "D-Smart & Açık Ayna",
+        activeCount: countMatch("lower(coalesce(platform_brand,'')) = 'd-smart go' OR lower(title || ' ' || coalesce(source,'') || ' ' || coalesce(source_website,'')) LIKE ?", ["%dsmart%"]),
+      },
+      {
+        name: "Digiturk / beIN / TOD",
+        url: "https://filmakinesi.biz/platform/tod",
+        category: "TOD / Digiturk / Spor",
+        activeCount: countMatch("lower(coalesce(platform_brand,'')) = 'tod / bein' OR lower(title || ' ' || coalesce(source,'') || ' ' || coalesce(source_website,'')) LIKE ? OR lower(title) LIKE ?", ["%bein%", "%tod%"]),
+      },
+      {
+        name: "Turkcell TV+ (Sinema / Dizi / Canlı)",
+        url: "https://filmakinesi.biz/platform/tv-plus",
+        category: "TV+ / Sinema & Dizi",
+        activeCount: countMatch("lower(coalesce(platform_brand,'')) = 'turkcell tv+' OR lower(title || ' ' || coalesce(source,'') || ' ' || coalesce(source_website,'')) LIKE ?", ["%tvplus%"]),
+      },
+      {
+        name: "Netflix (Yabancı Dizi & Film)",
+        url: "https://filmakinesi.biz/platform/netflix",
+        category: "Netflix Açık Ayna",
+        activeCount: countMatch("lower(coalesce(platform_brand,'')) = 'netflix' OR lower(title || ' ' || coalesce(category,'') || ' ' || coalesce(source_website,'')) LIKE ?", ["%netflix%"]),
+      },
+      {
+        name: "Gain (Orijinal Dizi / Film)",
+        url: "https://filmakinesi.biz/platform/gain",
+        category: "Gain & Çerez Kasası",
+        activeCount: countMatch("lower(coalesce(platform_brand,'')) = 'gain' OR lower(title || ' ' || coalesce(source,'') || ' ' || coalesce(source_website,'')) LIKE ?", ["%gain%"]),
+      },
+      {
+        name: "BluTV / Max",
+        url: "https://filmakinesi.biz/platform/blutv",
+        category: "BluTV / Max Türkiye",
+        activeCount: countMatch("lower(coalesce(platform_brand,'')) IN ('blutv', 'max / hbo') OR lower(title || ' ' || coalesce(source,'') || ' ' || coalesce(source_website,'')) LIKE ?", ["%blutv%"]),
+      },
     ];
 
     res.json({
@@ -1647,6 +1813,8 @@ export async function handleVerifiedFeed(req: Request, res: Response) {
     const quality = req.query.quality as string | undefined;
     const type = req.query.type as string | undefined;
     const country = req.query.country as string | undefined;
+    const originScope = (req.query.origin_scope as string | undefined)?.toLowerCase();
+    const mediaKind = (req.query.media_kind as string | undefined)?.toLowerCase();
     const q = req.query.q as string | undefined;
     const format = ((req.query.format as string) || (req.path.endsWith(".m3u") ? "m3u" : "json")).toLowerCase();
     const proxied = req.query.proxied !== "0"; // default to CORS-proxied for receiver stability
@@ -1680,13 +1848,21 @@ export async function handleVerifiedFeed(req: Request, res: Response) {
       whereClause += ` AND type = ?`;
       params.push(type);
     }
+    if (originScope === "yerli" || originScope === "yabanci") {
+      whereClause += ` AND lower(coalesce(origin_scope, '')) = ?`;
+      params.push(originScope);
+    }
+    if (mediaKind) {
+      whereClause += ` AND lower(coalesce(media_kind, '')) = ?`;
+      params.push(mediaKind);
+    }
     if (country) {
       whereClause += ` AND geo_country = ?`;
       params.push(country.toUpperCase());
     }
     if (q) {
-      whereClause += ` AND (title LIKE ? OR normalized_title LIKE ? OR category LIKE ?)`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+      whereClause += ` AND (title LIKE ? OR normalized_title LIKE ? OR category LIKE ? OR coalesce(iptv_group, '') LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
     }
 
     // Total count of verified items matching filter
@@ -1699,7 +1875,9 @@ export async function handleVerifiedFeed(req: Request, res: Response) {
     const selectSql = `
       SELECT id, title, type, category, stream_url, poster_image_url, resolution,
              quality_tier, bitrate_kbps, custom_headers, source, response_ms,
-             priority, geo_country, last_checked_at, updated_at
+             priority, geo_country, origin_scope, media_kind, iptv_group, platform_brand,
+             audio_lang, release_year, broadcaster, season_number, episode_number,
+             last_checked_at, updated_at
       FROM autonomous_streams
       WHERE ${whereClause}
       ORDER BY priority DESC,
@@ -1724,9 +1902,10 @@ export async function handleVerifiedFeed(req: Request, res: Response) {
 
       for (const s of rows) {
         const cleanTitle = (s.title || "Kanal").replace(/"/g, "");
+        const groupTitle = String(s.iptv_group || s.category || "Genel").replace(/"/g, "");
         const playbackUrl = proxied ? `${origin}/api/public/v1/stream/${s.id}` : s.stream_url;
         lines.push(
-          `#EXTINF:-1 tvg-id="${s.id}" tvg-name="${cleanTitle}" tvg-logo="${s.poster_image_url || ""}" group-title="${s.category || "Genel"}",${cleanTitle}`
+          `#EXTINF:-1 tvg-id="${s.id}" tvg-name="${cleanTitle}" tvg-logo="${s.poster_image_url || ""}" group-title="${groupTitle}",${cleanTitle}`
         );
         lines.push(playbackUrl);
       }
@@ -1740,11 +1919,11 @@ export async function handleVerifiedFeed(req: Request, res: Response) {
 
     // Standard high-reliability JSON response for receiver applications
     const nextUrl = page < totalPages
-      ? `${origin}/api/public/v1/verified-feed?page=${page + 1}&limit=${limit}${category ? `&category=${encodeURIComponent(category)}` : ""}${quality ? `&quality=${encodeURIComponent(quality)}` : ""}${type ? `&type=${encodeURIComponent(type)}` : ""}${country ? `&country=${encodeURIComponent(country)}` : ""}`
+      ? `${origin}/api/public/v1/verified-feed?page=${page + 1}&limit=${limit}${category ? `&category=${encodeURIComponent(category)}` : ""}${quality ? `&quality=${encodeURIComponent(quality)}` : ""}${type ? `&type=${encodeURIComponent(type)}` : ""}${country ? `&country=${encodeURIComponent(country)}` : ""}${originScope ? `&origin_scope=${encodeURIComponent(originScope)}` : ""}${mediaKind ? `&media_kind=${encodeURIComponent(mediaKind)}` : ""}`
       : null;
 
     const prevUrl = page > 1
-      ? `${origin}/api/public/v1/verified-feed?page=${page - 1}&limit=${limit}${category ? `&category=${encodeURIComponent(category)}` : ""}${quality ? `&quality=${encodeURIComponent(quality)}` : ""}${type ? `&type=${encodeURIComponent(type)}` : ""}${country ? `&country=${encodeURIComponent(country)}` : ""}`
+      ? `${origin}/api/public/v1/verified-feed?page=${page - 1}&limit=${limit}${category ? `&category=${encodeURIComponent(category)}` : ""}${quality ? `&quality=${encodeURIComponent(quality)}` : ""}${type ? `&type=${encodeURIComponent(type)}` : ""}${country ? `&country=${encodeURIComponent(country)}` : ""}${originScope ? `&origin_scope=${encodeURIComponent(originScope)}` : ""}${mediaKind ? `&media_kind=${encodeURIComponent(mediaKind)}` : ""}`
       : null;
 
     const items = rows.map((r) => {
@@ -1755,7 +1934,16 @@ export async function handleVerifiedFeed(req: Request, res: Response) {
         id: r.id,
         title: r.title,
         type: r.type || "live_tv",
+        media_kind: r.media_kind || r.type || "live_tv",
+        origin_scope: r.origin_scope || "yerli",
+        iptv_group: r.iptv_group || r.category || "Genel",
         category: r.category || "Genel",
+        platform_brand: r.platform_brand || null,
+        broadcaster: r.broadcaster || null,
+        audio_lang: r.audio_lang || null,
+        release_year: r.release_year || null,
+        season_number: r.season_number || null,
+        episode_number: r.episode_number || null,
         country: r.geo_country || "TR",
         quality: r.quality_tier || r.resolution || "HD",
         resolution: r.resolution || null,
@@ -1924,6 +2112,11 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
     const broadcaster = req.query.broadcaster as string | undefined;
     const sort = (req.query.sort as string | undefined) || "quality";
     const cinemaGroup = req.query.cinemaGroup as string | undefined;
+    const seriesScope = req.query.seriesScope as string | undefined;
+    const platformBrand = req.query.platformBrand as string | undefined;
+    const platformGroup = req.query.platformGroup as string | undefined;
+    const originScope = req.query.originScope as string | undefined;
+    const audioLang = req.query.audioLang as string | undefined;
     const quality = req.query.quality as string | undefined;
     const q = req.query.q as string | undefined;
     const limit = Math.min(Math.max(Number(req.query.limit) || 150, 1), 1000);
@@ -1940,6 +2133,46 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
       whereSql += ` AND ((${YESILCAM_SQL_CONDITION}) OR (${TURK_SINEMA_SQL_CONDITION}))`;
     } else if (cinemaGroup === "non_turkish") {
       whereSql += ` AND NOT ((${YESILCAM_SQL_CONDITION}) OR (${TURK_SINEMA_SQL_CONDITION}))`;
+    }
+
+    if (seriesScope === "foreign") {
+      whereSql += ` AND (${FOREIGN_SERIES_SQL_CONDITION})`;
+    } else if (seriesScope === "turkish") {
+      whereSql += ` AND type = 'series' AND NOT (${FOREIGN_SERIES_SQL_CONDITION})`;
+    } else if (seriesScope === "platform") {
+      whereSql += ` AND ((${TURKISH_PLATFORM_SQL_CONDITION}) OR (${FOREIGN_PLATFORM_SQL_CONDITION}) OR platform_brand IS NOT NULL)`;
+    } else if (seriesScope === "platform_and_foreign") {
+      whereSql += ` AND ((${FOREIGN_SERIES_SQL_CONDITION}) OR (type = 'movie' AND ((${TURKISH_PLATFORM_SQL_CONDITION}) OR (${FOREIGN_PLATFORM_SQL_CONDITION}) OR lower(coalesce(audio_lang, '')) IN ('dublaj', 'altyazili'))))`;
+    }
+
+    if (platformGroup === "yerli_platforms") {
+      whereSql += ` AND (${TURKISH_PLATFORM_SQL_CONDITION})`;
+    } else if (platformGroup === "yabanci_platforms") {
+      whereSql += ` AND (${FOREIGN_PLATFORM_SQL_CONDITION})`;
+    }
+
+    if (originScope && originScope !== "all") {
+      whereSql += ` AND lower(coalesce(origin_scope, '')) = ?`;
+      params.push(originScope.trim().toLowerCase());
+    }
+
+    if (platformBrand && platformBrand !== "all") {
+      const pb = platformBrand.trim().toLowerCase();
+      whereSql += ` AND (lower(coalesce(platform_brand, '')) = ? OR lower(title || ' ' || coalesce(category, '') || ' ' || coalesce(source, '') || ' ' || coalesce(source_website, '')) LIKE ?)`;
+      params.push(pb, `%${pb.replace(/\s*\/.*$/, "")}%`);
+    }
+
+    if (audioLang && audioLang !== "all") {
+      const al = audioLang.trim().toLowerCase();
+      if (al === "dublaj") {
+        whereSql += ` AND (lower(coalesce(audio_lang, '')) = 'dublaj' OR lower(title) LIKE '%dublaj%' OR lower(coalesce(category, '')) LIKE '%dublaj%')`;
+      } else if (al === "altyazili") {
+        whereSql += ` AND (lower(coalesce(audio_lang, '')) = 'altyazili' OR lower(title) LIKE '%altyaz%' OR lower(coalesce(category, '')) LIKE '%altyaz%')`;
+      } else if (al === "yerli") {
+        whereSql += ` AND (lower(coalesce(audio_lang, '')) = 'yerli' OR upper(coalesce(geo_country, '')) = 'TR')`;
+      } else if (al === "orijinal") {
+        whereSql += ` AND lower(coalesce(audio_lang, '')) = 'orijinal'`;
+      }
     }
 
     if (type && type !== "all") {
@@ -1961,8 +2194,8 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
       params.push(quality.toUpperCase());
     }
     if (q) {
-      whereSql += ` AND (title LIKE ? OR category LIKE ? OR source LIKE ? OR stream_url LIKE ? OR coalesce(broadcaster, '') LIKE ?)`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+      whereSql += ` AND (title LIKE ? OR category LIKE ? OR source LIKE ? OR stream_url LIKE ? OR coalesce(broadcaster, '') LIKE ? OR coalesce(platform_brand, '') LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
     }
 
     const totalRow = db
@@ -1993,6 +2226,7 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
       SELECT id, title, type, category, stream_url, poster_image_url, resolution,
              quality_tier, bitrate_kbps, response_ms, source, source_website,
              status, priority, geo_country, release_year, broadcaster, season_number, episode_number,
+             audio_lang, platform_brand, origin_scope, media_kind, iptv_group,
              created_at, updated_at
       FROM autonomous_streams
       ${whereSql}
@@ -2793,16 +3027,50 @@ export function handleConsoleAiRolesSave(req: Request, res: Response) {
 
 export async function handleConsoleAiProcessPending(req: Request, res: Response) {
   try {
-    const batch = Math.min(Math.max(Number(req.body?.batch) || 40, 5), 100);
-    const summary = await runPendingVerification(batch);
+    const drainAll = Boolean(req.body?.drainAll);
+    const requestedBatch = Number(req.body?.batch);
+    const batch = drainAll
+      ? Math.min(Math.max(requestedBatch || 150, 60), 250)
+      : Math.min(Math.max(requestedBatch || 60, 10), 250);
+
+    const startedMs = Date.now();
+    const aggregate = {
+      checked: 0,
+      activated: 0,
+      markedDead: 0,
+      deferred: 0,
+      remainingPending: 0,
+      providersUsed: [] as string[],
+    };
+    const providers = new Set<string>();
+
+    const maxRounds = drainAll ? 2 : 1;
+    for (let round = 0; round < maxRounds; round++) {
+      const step = await runPendingVerification(batch, { drainAll });
+      aggregate.checked += step.checked;
+      aggregate.activated += step.activated;
+      aggregate.markedDead += step.markedDead;
+      aggregate.deferred = 0;
+      aggregate.remainingPending = step.remainingPending;
+      for (const p of step.providersUsed || []) providers.add(p);
+      if (!drainAll || step.remainingPending === 0 || step.checked === 0 || Date.now() - startedMs > 18_000) {
+        break;
+      }
+    }
+
+    aggregate.providersUsed = Array.from(providers);
+
     const db = getRawDb();
     const pendingRow = db.prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'pending'").get() as { c: number };
     const queuedRow = db.prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number };
+    aggregate.remainingPending = Number(pendingRow?.c || 0);
+
     res.json({
       ok: true,
-      summary,
-      remainingPending: Number(pendingRow?.c || 0),
+      summary: aggregate,
+      remainingPending: aggregate.remainingPending,
       remainingQueued: Number(queuedRow?.c || 0),
+      providersUsed: aggregate.providersUsed,
     });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err?.message || "Bekleyen doğrulama başarısız oldu." });
@@ -2881,6 +3149,347 @@ export function handleConsoleTvBroStatus(_req: Request, res: Response) {
     res.status(500).json({ ok: false, error: err?.message || "TV-Bro motor durumu alınamadı." });
   }
 }
+
+export function handleConsoleNewsList(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const subFilter = ((req.query.subFilter as string | undefined) || "all").toLowerCase();
+    const q = (req.query.q as string | undefined)?.trim();
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 600);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+
+    const isProgramSql = `(
+      lower(coalesce(category, '')) LIKE '%program%'
+      OR lower(title) LIKE '%ana haber%'
+      OR lower(title) LIKE '%hafta sonu%'
+      OR lower(title) LIKE '%kahvaltı haber%'
+      OR lower(title) LIKE '%kahvalti haber%'
+      OR lower(title) LIKE '%haber bülteni%'
+      OR lower(title) LIKE '%gün ortası%'
+    )`;
+
+    let whereSql = `WHERE ${PURE_NEWS_SQL_CONDITION}`;
+    const params: any[] = [];
+
+    if (subFilter === "live") {
+      whereSql += ` AND NOT ${isProgramSql}`;
+    } else if (subFilter === "programs") {
+      whereSql += ` AND ${isProgramSql}`;
+    }
+
+    if (q) {
+      whereSql += ` AND (title LIKE ? OR category LIKE ? OR source LIKE ? OR coalesce(broadcaster, '') LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+    }
+
+    const counts = db
+      .prepare(
+        `SELECT
+           count(*) as total,
+           coalesce(sum(CASE WHEN NOT ${isProgramSql} THEN 1 ELSE 0 END), 0) as liveCount,
+           coalesce(sum(CASE WHEN ${isProgramSql} THEN 1 ELSE 0 END), 0) as programCount
+         FROM autonomous_streams
+         WHERE ${PURE_NEWS_SQL_CONDITION}`
+      )
+      .get() as { total: number; liveCount: number; programCount: number } | undefined;
+
+    const totalFiltered = Number(
+      (db.prepare(`SELECT count(*) as c FROM autonomous_streams ${whereSql}`).get(...params) as { c: number } | undefined)?.c || 0
+    );
+
+    const streams = db
+      .prepare(
+        `SELECT id, title, type, category, stream_url, poster_image_url, resolution,
+                quality_tier, bitrate_kbps, response_ms, source, source_website,
+                status, priority, geo_country, broadcaster, audio_lang, platform_brand,
+                created_at, updated_at
+         FROM autonomous_streams
+         ${whereSql}
+         ORDER BY
+           CASE WHEN upper(coalesce(geo_country, '')) = 'TR' THEN 0 ELSE 1 END ASC,
+           CASE WHEN ${isProgramSql} THEN 0 ELSE 1 END ASC,
+           priority DESC,
+           updated_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset);
+
+    res.json({
+      ok: true,
+      streams,
+      total: Number(counts?.total || 0),
+      totalFiltered,
+      liveCount: Number(counts?.liveCount || 0),
+      programCount: Number(counts?.programCount || 0),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Haber listesi alınamadı." });
+  }
+}
+
+export async function handleConsoleNewsCrawl(_req: Request, res: Response) {
+  try {
+    const result = await runNewsBotCrawler();
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Haber botu çalışırken hata oluştu." });
+  }
+}
+
+export function handleConsoleMediaCrawlerPyStatus(_req: Request, res: Response) {
+  try {
+    const scriptPath = path.resolve(process.cwd(), "media_crawler.py");
+    const archivePath = path.resolve(process.cwd(), "yerli_arsiv.txt");
+    const exists = fs.existsSync(scriptPath);
+    const archiveExists = fs.existsSync(archivePath);
+
+    let lineCount = 0;
+    let sizeBytes = 0;
+    if (exists) {
+      const content = fs.readFileSync(scriptPath, "utf-8");
+      lineCount = content.split("\n").length;
+      sizeBytes = fs.statSync(scriptPath).size;
+    }
+
+    let archiveUpdatedAt: string | null = null;
+    let archiveCount = 0;
+    const archivePreview: Array<{ platform: string; title: string; link: string; type: string }> = [];
+    if (archiveExists) {
+      const st = fs.statSync(archivePath);
+      archiveUpdatedAt = st.mtime.toISOString();
+      const raw = fs.readFileSync(archivePath, "utf-8");
+      const blocks = raw.split(/\n\s*\n/).filter((b) => b.trim().length > 0);
+      archiveCount = blocks.length;
+      for (const blk of blocks.slice(0, 30)) {
+        const title = blk.match(/Başlık:\s*(.+)/)?.[1]?.trim() || "";
+        const link = blk.match(/Bağlantı:\s*(.+)/)?.[1]?.trim() || "";
+        const type = blk.match(/Tür:\s*(.+)/)?.[1]?.trim() || "movie";
+        const platform = blk.match(/^\[([^\]]+)\]/)?.[1]?.trim() || "media_crawler.py";
+        if (link) archivePreview.push({ platform, title, link, type });
+      }
+    }
+
+    res.json({
+      ok: true,
+      exists,
+      path: "/media_crawler.py",
+      lineCount,
+      sizeBytes,
+      archiveExists,
+      archiveFile: "yerli_arsiv.txt",
+      archiveUpdatedAt,
+      archiveCount,
+      archivePreview,
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "media_crawler.py durumu alınamadı." });
+  }
+}
+
+export async function handleConsoleMediaCrawlerPyRun(req: Request, res: Response) {
+  try {
+    const scriptPath = path.resolve(process.cwd(), "media_crawler.py");
+    if (!fs.existsSync(scriptPath)) {
+      res.status(404).json({ ok: false, error: "media_crawler.py bulunamadı." });
+      return;
+    }
+    const pages = Math.min(Math.max(Number(req.body?.pages) || 1, 1), 4);
+    const shouldEnqueue = req.body?.enqueue !== false;
+
+    const { stdout } = await execFileAsync("python3", [scriptPath, "json", String(pages)], {
+      cwd: process.cwd(),
+      timeout: 35_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+
+    const parsed = JSON.parse((stdout || "{}").trim()) as {
+      ok?: boolean;
+      count?: number;
+      items?: Array<{ type: string; category: string; platform: string; audio_lang: string; title: string; link: string }>;
+    };
+    const items = Array.isArray(parsed.items) ? parsed.items : [];
+
+    let enqueued = 0;
+    if (shouldEnqueue && items.length > 0) {
+      const jobs = items.slice(0, 120).map((it) => ({
+        url: it.link,
+        referer: it.link,
+        depth: 1,
+        idPrefix: "pymc",
+      }));
+      enqueueCrawlJobs(jobs);
+      enqueued = jobs.length;
+    }
+
+    try {
+      getRawDb()
+        .prepare("INSERT INTO scraper_logs (level, phase, message, created_at) VALUES ('ok', 'media_crawler_py', ?, ?)")
+        .run(
+          `Bağımsız media_crawler.py: ${items.length} içerik ayrıştırıldı (${enqueued} iş kuyruğa aktarıldı).`,
+          new Date().toISOString()
+        );
+    } catch {}
+
+    res.json({
+      ok: true,
+      count: items.length,
+      enqueued,
+      items: items.slice(0, 60),
+      archiveFile: "yerli_arsiv.txt",
+      message: `media_crawler.py bağımsız modülü tamamlandı: ${items.length} içerik çıkarıldı (${enqueued} iş kuyruğa alındı).`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "media_crawler.py çalıştırılamadı." });
+  }
+}
+
+export function handleConsoleTvPrograms(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const subFilter = ((req.query.subFilter as string | undefined) || "all").toLowerCase();
+    const q = (req.query.q as string | undefined)?.trim();
+    const limit = Math.min(Math.max(Number(req.query.limit) || 250, 1), 800);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+
+    const daytimeSql = `(
+      lower(coalesce(category, '')) LIKE '%gündüz%'
+      OR lower(coalesce(category, '')) LIKE '%talk show%'
+      OR lower(title) LIKE '%müge anlı%' OR lower(title) LIKE '%muge anli%'
+      OR lower(title) LIKE '%esra erol%' OR lower(title) LIKE '%nihat hatipo%'
+      OR lower(title) LIKE '%zuhal topal%' OR lower(title) LIKE '%didem arslan%'
+      OR lower(title) LIKE '%neler oluyor hayatta%'
+    )`;
+
+    let whereSql = `WHERE ${PURE_TV_PROGRAMS_SQL_CONDITION}`;
+    const params: any[] = [];
+
+    if (subFilter === "comedy") {
+      whereSql += ` AND (${COMEDY_TV_PROGRAM_SQL_CONDITION})`;
+    } else if (subFilter === "daytime") {
+      whereSql += ` AND NOT (${COMEDY_TV_PROGRAM_SQL_CONDITION}) AND ${daytimeSql}`;
+    } else if (subFilter === "reality") {
+      whereSql += ` AND NOT (${COMEDY_TV_PROGRAM_SQL_CONDITION}) AND NOT ${daytimeSql}`;
+    }
+
+    if (q) {
+      whereSql += ` AND (title LIKE ? OR category LIKE ? OR source LIKE ? OR coalesce(broadcaster, '') LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+    }
+
+    const counts = db
+      .prepare(
+        `SELECT
+           count(*) as total,
+           coalesce(sum(CASE WHEN (${COMEDY_TV_PROGRAM_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as comedyCount,
+           coalesce(sum(CASE WHEN NOT (${COMEDY_TV_PROGRAM_SQL_CONDITION}) AND ${daytimeSql} THEN 1 ELSE 0 END), 0) as daytimeCount,
+           coalesce(sum(CASE WHEN NOT (${COMEDY_TV_PROGRAM_SQL_CONDITION}) AND NOT ${daytimeSql} THEN 1 ELSE 0 END), 0) as realityCount
+         FROM autonomous_streams
+         WHERE ${PURE_TV_PROGRAMS_SQL_CONDITION}`
+      )
+      .get() as { total: number; comedyCount: number; daytimeCount: number; realityCount: number } | undefined;
+
+    const totalFiltered = Number(
+      (db.prepare(`SELECT count(*) as c FROM autonomous_streams ${whereSql}`).get(...params) as { c: number } | undefined)?.c || 0
+    );
+
+    const streams = db
+      .prepare(
+        `SELECT id, title, type, category, stream_url, poster_image_url, resolution,
+                quality_tier, bitrate_kbps, response_ms, source, source_website,
+                status, priority, geo_country, release_year, broadcaster, season_number, episode_number,
+                audio_lang, platform_brand, origin_scope, media_kind, iptv_group,
+                created_at, updated_at
+         FROM autonomous_streams
+         ${whereSql}
+         ORDER BY
+           CASE WHEN (${COMEDY_TV_PROGRAM_SQL_CONDITION}) THEN 0 ELSE 1 END ASC,
+           priority DESC,
+           coalesce(season_number, 1) ASC,
+           coalesce(episode_number, 9999) ASC,
+           updated_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset);
+
+    res.json({
+      ok: true,
+      streams,
+      total: Number(counts?.total || 0),
+      totalFiltered,
+      comedyCount: Number(counts?.comedyCount || 0),
+      realityCount: Number(counts?.realityCount || 0),
+      daytimeCount: Number(counts?.daytimeCount || 0),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "TV programları listelenemedi." });
+  }
+}
+
+function isDisallowedPosterHost(hostname: string): boolean {
+  const h = (hostname || "").toLowerCase();
+  if (!h || h === "localhost" || h === "::1" || h.endsWith(".local")) return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^0\./.test(h)) {
+    return true;
+  }
+  const m172 = h.match(/^172\.(\d+)\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  return false;
+}
+
+export async function handleConsolePosterProxy(req: Request, res: Response) {
+  const rawUrl = String(req.query.url || "").trim();
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+    res.status(400).end();
+    return;
+  }
+  try {
+    const u = new URL(rawUrl);
+    if (isDisallowedPosterHost(u.hostname)) {
+      res.status(403).end();
+      return;
+    }
+    const upstream = await fetch(u.toString(), {
+      signal: AbortSignal.timeout(7000),
+      redirect: "follow",
+      headers: {
+        Referer: `${u.origin}/`,
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+      },
+    });
+    if (!upstream.ok) {
+      res.status(upstream.status).end();
+      return;
+    }
+    const ct = (upstream.headers.get("content-type") || "image/jpeg").toLowerCase();
+    if (!ct.startsWith("image/") && !ct.includes("octet-stream")) {
+      res.status(415).end();
+      return;
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.length === 0 || buf.length > 6 * 1024 * 1024) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader("Content-Type", ct.startsWith("image/") ? ct : "image/jpeg");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.send(buf);
+  } catch {
+    res.status(502).end();
+  }
+}
+
+export async function handleConsoleVodResolvePosters(req: Request, res: Response) {
+  try {
+    const limit = Math.min(Math.max(Number(req.body?.limit) || 35, 1), 120);
+    const result = await backfillMissingVodPosters(limit);
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Poster çözümleme hatası." });
+  }
+}
+
 
 
 

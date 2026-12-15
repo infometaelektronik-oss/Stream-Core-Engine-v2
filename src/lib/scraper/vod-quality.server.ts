@@ -83,6 +83,7 @@ export function scoreVodCandidate(url: string, val?: ValidationResult): number {
   const isM3u =
     lower.includes(".m3u8") ||
     /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(lower) ||
+    /\/api\/stream\.php\?/i.test(lower) ||
     /\/(?:list|m3u|hls|playlist)\/[a-zA-Z0-9_-]{10,}/i.test(lower);
   if (val?.isMasterPlaylist) score += 160;
   else if (isM3u) score += 80;
@@ -246,6 +247,7 @@ export async function extractPlaywrightVodStreams(
             lower.includes(".mp4") ||
             lower.includes(".mpd") ||
             /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(lower) ||
+            /\/api\/stream\.php\?v=/i.test(lower) ||
             ct.includes("mpegurl") ||
             ct.includes("dash+xml") ||
             ct.includes("video/")
@@ -273,6 +275,7 @@ export async function extractPlaywrightVodStreams(
                 ct.includes("mpegurl") ||
                 ct.includes("text/plain") ||
                 (ct.includes("text/html") && /\/(?:list|m3u|hls|playlist|embed|player|video)\//i.test(resUrl)) ||
+                /api\/stream\.php|assets\/js\/s\.php/i.test(resUrl) ||
                 /admin-ajax\.php/i.test(resUrl) ||
                 ct.includes("application/json");
               if (mightContainStreamPayload && !/\.(js|css|svg|png|jpe?g|webp|woff)/i.test(resUrl)) {
@@ -293,8 +296,17 @@ export async function extractPlaywrightVodStreams(
                   if (!bodyText) return;
                   if (bodyText.includes("#EXTM3U") && !isNonPlayableWrapperUrl(meta.url) && !isAudioOnlyOrSubVariantUrl(meta.url)) {
                     captured.add(meta.url);
-                  } else if (bodyText.includes(".m3u8") || bodyText.includes(".mp4") || bodyText.includes("/manifests/")) {
-                    const matches = bodyText.replace(/\\\//g, "/").match(/https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4|mpd)(?:\?[^\s"'<>\\]*)?/gi) || [];
+                  } else if (
+                    bodyText.includes(".m3u8") ||
+                    bodyText.includes(".mp4") ||
+                    bodyText.includes("/manifests/") ||
+                    bodyText.includes("/api/stream.php")
+                  ) {
+                    const normalizedBody = bodyText.replace(/\\\//g, "/").replace(/\\u0026/gi, "&");
+                    const matches =
+                      normalizedBody.match(
+                        /https?:\/\/[^\s"'<>\\]+?(?:\.(?:m3u8|mp4|mpd)(?:\?[^\s"'<>\\]*)?|\/api\/stream\.php\?[^\s"'<>\\]+)/gi
+                      ) || [];
                     for (const m of matches) maybeRecord(m);
                   }
                 })

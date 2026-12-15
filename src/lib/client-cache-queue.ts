@@ -247,11 +247,13 @@ export class ClientRequestQueue {
 
     if (key) {
       this.inFlight.set(key, promise);
-      promise.finally(() => {
-        if (this.inFlight.get(key) === promise) {
-          this.inFlight.delete(key);
-        }
-      });
+      promise
+        .finally(() => {
+          if (this.inFlight.get(key) === promise) {
+            this.inFlight.delete(key);
+          }
+        })
+        .catch(() => {});
     }
 
     return promise;
@@ -305,6 +307,7 @@ export interface CachedFetchOptions {
   errorMessage?: string;
   retries?: number;
   retryDelayMs?: number;
+  fallbackToStaleOnError?: boolean;
 }
 
 export async function cachedJsonFetch<T>(
@@ -316,32 +319,38 @@ export async function cachedJsonFetch<T>(
   const staleTtlMs = opts.staleTtlMs ?? 45000;
   const retries = opts.retries ?? 3;
   const retryDelayMs = opts.retryDelayMs ?? 650;
+  const fallbackToStaleOnError = opts.fallbackToStaleOnError ?? false;
 
-  if (!opts.forceRefresh) {
-    const cached = browserCache.get<T>(key);
-    if (cached.hit) {
-      if (cached.stale) {
-        // Trigger low-priority background revalidation without blocking UI
-        void browserRequestQueue
-          .enqueue(
-            () => executeJsonFetch<T>(url, opts.timeoutMs ?? 15000, opts.errorMessage, retries, retryDelayMs),
-            { key: `swr:${key}`, priority: "low" }
-          )
-          .then((fresh) => {
-            browserCache.set(key, fresh, ttlMs, staleTtlMs);
-          })
-          .catch(() => {});
-      }
-      return cached.value as T;
+  const cached = browserCache.get<T>(key);
+  if (!opts.forceRefresh && cached.hit) {
+    if (cached.stale) {
+      // Trigger low-priority background revalidation without blocking UI
+      void browserRequestQueue
+        .enqueue(
+          () => executeJsonFetch<T>(url, opts.timeoutMs ?? 15000, opts.errorMessage, retries, retryDelayMs),
+          { key: `swr:${key}`, priority: "low" }
+        )
+        .then((fresh) => {
+          browserCache.set(key, fresh, ttlMs, staleTtlMs);
+        })
+        .catch(() => {});
     }
+    return cached.value as T;
   }
 
-  const fresh = await browserRequestQueue.enqueue(
-    () => executeJsonFetch<T>(url, opts.timeoutMs ?? 15000, opts.errorMessage, retries, retryDelayMs),
-    { key: `get:${key}`, priority: opts.priority || "normal" }
-  );
-  browserCache.set(key, fresh, ttlMs, staleTtlMs);
-  return fresh;
+  try {
+    const fresh = await browserRequestQueue.enqueue(
+      () => executeJsonFetch<T>(url, opts.timeoutMs ?? 15000, opts.errorMessage, retries, retryDelayMs),
+      { key: `get:${key}`, priority: opts.priority || "normal" }
+    );
+    browserCache.set(key, fresh, ttlMs, staleTtlMs);
+    return fresh;
+  } catch (err) {
+    if (fallbackToStaleOnError && cached.hit && cached.value !== undefined) {
+      return cached.value as T;
+    }
+    throw err;
+  }
 }
 
 function isTransientHttpStatus(status: number): boolean {
@@ -387,21 +396,18 @@ export async function executeJsonFetch<T>(
           throw err;
         }
       } else {
-        if (contentType && !contentType.includes("json") && !contentType.includes("javascript")) {
-          const textPreview = await res.text().catch(() => "");
-          if (textPreview.trimStart().startsWith("<")) {
-            const htmlErr = new Error(errorMessage || "Sunucudan JSON yerine HTML yanıtı döndü");
-            if (attempt < maxAttempts - 1) {
-              lastError = htmlErr;
-              shouldRetry = true;
-            } else {
-              throw htmlErr;
-            }
+        const rawText = await res.text();
+        const trimmed = rawText.trim();
+        if (!trimmed || trimmed.startsWith("<")) {
+          const transientErr = new Error(errorMessage || "Sunucudan geçersiz veya boş yanıt döndü");
+          if (attempt < maxAttempts - 1) {
+            lastError = transientErr;
+            shouldRetry = true;
           } else {
-            return JSON.parse(textPreview) as T;
+            throw transientErr;
           }
         } else {
-          return (await res.json()) as T;
+          return JSON.parse(trimmed) as T;
         }
       }
     } catch (err: any) {
@@ -412,9 +418,11 @@ export async function executeJsonFetch<T>(
         const isNetworkOrTimeout =
           err?.name === "AbortError" ||
           err?.name === "TypeError" ||
+          err?.name === "SyntaxError" ||
           msg.includes("Failed to fetch") ||
           msg.includes("NetworkError") ||
-          msg.includes("fetch failed");
+          msg.includes("fetch failed") ||
+          msg.includes("JSON");
         if (attempt < maxAttempts - 1 && isNetworkOrTimeout) {
           lastError = err instanceof Error ? err : new Error(errorMessage || msg);
           shouldRetry = true;

@@ -392,7 +392,7 @@ export function PoolStatusDonut({
   const focusPct = Math.round((focusSlice.value / safeTotal) * 100);
 
   return (
-    <section className="glass-panel rounded-2xl p-6 flex flex-col justify-between">
+    <section className="glass-panel rounded-2xl p-6 flex flex-col justify-between min-w-0 overflow-hidden">
       <div className="flex items-center justify-between gap-2 mb-3">
         <div>
           <h2 className="text-sm font-bold text-white flex items-center gap-2">
@@ -405,9 +405,9 @@ export function PoolStatusDonut({
         </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-center gap-5 my-2">
+      <div className="flex flex-col sm:flex-row lg:flex-col 2xl:flex-row items-center gap-5 my-2 min-w-0">
         {/* Donut SVG */}
-        <div className="relative w-36 h-36 shrink-0 flex items-center justify-center">
+        <div className="relative w-32 h-32 shrink-0 flex items-center justify-center">
           <svg viewBox="0 0 150 150" className="w-full h-full -rotate-90">
             <circle
               cx="75"
@@ -456,7 +456,7 @@ export function PoolStatusDonut({
         </div>
 
         {/* Clickable Legend */}
-        <div className="flex-1 w-full space-y-2">
+        <div className="flex-1 min-w-0 w-full space-y-2">
           {slices.map((slice) => {
             const pct = Math.round((slice.value / safeTotal) * 100);
             return (

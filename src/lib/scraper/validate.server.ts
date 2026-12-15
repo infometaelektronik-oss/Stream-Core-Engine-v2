@@ -1,6 +1,6 @@
 import { smartFetch } from "./fetch.server";
 import { getSmartStreamHeaders } from "./smart-referrer";
-import { isManifestOrPayloadShort, isLiveBroadcast } from "./regex.server";
+import { isManifestOrPayloadShort, isLiveBroadcast, computeSpgXSpHeader } from "./regex.server";
 
 export type Variant = { resolution: string; height: number; bandwidth: number; url: string | null };
 
@@ -85,7 +85,9 @@ export function isAudioOnlyOrSubVariantUrl(url: string): boolean {
     /\/mp4a\/[^?\s]+/i.test(lower) ||
     /\/avc1\/\d+x\d+\/[^?\s]+\.(?:m3u8|mp4|m4s)(\?|$)/i.test(lower) ||
     /\/media-\d+\/stream\.m3u8(\?|$)/i.test(lower) ||
-    /\/tracks-v\d+a\d+\/mono\.m3u8(\?|$)/i.test(lower)
+    /\/tracks-v\d+a\d+\/mono\.m3u8(\?|$)/i.test(lower) ||
+    /[?&]p=stream_(?:a\d+|v\d+)/i.test(lower) ||
+    /stream_a\d+%2f/i.test(lower)
   );
 }
 
@@ -526,6 +528,24 @@ function isTransientHttpStatus(status: number, blocked?: boolean, errorKind?: st
   );
 }
 
+function prepareOutgoingStreamHeaders(base: Record<string, string>, needFreshXSp = true): Record<string, string> {
+  const out: Record<string, string> = { ...base };
+  const seed = out["X-Sp-Seed"] || out["x-sp-seed"];
+  if (needFreshXSp && seed && seed.includes("|")) {
+    const [sp] = seed.split("|");
+    if (sp) {
+      out["X-Sp"] = computeSpgXSpHeader(sp, Math.floor(Date.now() / 1000));
+    }
+  }
+  delete out["X-Sp-Seed"];
+  delete out["x-sp-seed"];
+  delete out["X-FastPlay-Embed"];
+  delete out["x-fastplay-embed"];
+  delete out["X-FilmCehennemi-Page"];
+  delete out["x-filmcehennemi-page"];
+  return out;
+}
+
 export async function validateStream(
   url: string,
   referer?: string,
@@ -536,7 +556,7 @@ export async function validateStream(
   const remBudget = (cap: number) => Math.max(1200, Math.min(cap, probeDeadline - Date.now()));
 
   const smartHeaders = {
-    ...getSmartStreamHeaders(url, referer),
+    ...getSmartStreamHeaders(url, referer, extraHeaders),
     ...(extraHeaders || {}),
   };
   const r: ValidationResult = {
@@ -573,14 +593,15 @@ export async function validateStream(
     /\.m3u8(\?|$)/i.test(url) ||
     /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(url) ||
     /hotstream\.club\/(?:list|m3u)\//i.test(url) ||
-    Boolean(extraHeaders?.["X-Sp"] || extraHeaders?.["x-sp"]);
+    (/pilavyerplay[^/\s]*\/api\/stream\.php\?/i.test(url) && !/[?&]p=stream_/i.test(url)) ||
+    Boolean(extraHeaders?.["X-Sp"] || extraHeaders?.["x-sp"] || extraHeaders?.["X-Sp-Seed"]);
 
   // Stage 1: URL reachable (single GET for HLS/signed manifests so one-time tokens like X-Sp aren't burned; HEAD then Range GET for direct files)
   let head = await smartFetch(url, {
     method: isLikelyManifest ? "GET" : "HEAD",
     timeoutMs: remBudget(4500),
     referer: smartHeaders.Referer,
-    extraHeaders: smartHeaders,
+    extraHeaders: prepareOutgoingStreamHeaders(smartHeaders, true),
     kind: "media",
     country,
     attempts: isLikelyManifest ? 1 : 2,
@@ -595,7 +616,7 @@ export async function validateStream(
       timeoutMs: remBudget(4500),
       referer: smartHeaders.Referer,
       extraHeaders: {
-        ...smartHeaders,
+        ...prepareOutgoingStreamHeaders(smartHeaders, true),
         Range: "bytes=0-4096",
       },
       kind: "media",
@@ -629,6 +650,7 @@ export async function validateStream(
   const isManifestUrl =
     /\.m3u8(\?|$)/i.test(url) ||
     /\/manifests\/[^?\s]+\/master\.txt(\?|$)/i.test(url) ||
+    (/pilavyerplay[^/\s]*\/api\/stream\.php\?/i.test(url) && !/[?&]p=stream_/i.test(url)) ||
     /mpegurl|x-mpegurl/i.test(ct) ||
     ((ct.includes("text/plain") || ct.includes("text/html")) && /\/(?:list|m3u|hls|playlist|manifest)\//i.test(url)) ||
     /hotstream\.club\/(?:list|m3u)\//i.test(url) ||
@@ -641,7 +663,7 @@ export async function validateStream(
       const body = await smartFetch(url, {
         timeoutMs: remBudget(4000),
         referer: r.customHeaders.Referer ?? referer,
-        extraHeaders: smartHeaders,
+        extraHeaders: prepareOutgoingStreamHeaders(smartHeaders, true),
         kind: "media",
         country,
         attempts: 1,
@@ -670,7 +692,7 @@ export async function validateStream(
           const subRes = await smartFetch(playableVariant.url, {
             timeoutMs: remBudget(3000),
             referer: r.customHeaders.Referer ?? url,
-            extraHeaders: smartHeaders,
+            extraHeaders: prepareOutgoingStreamHeaders(smartHeaders, true),
             kind: "media",
             country,
             attempts: 1,
@@ -692,7 +714,10 @@ export async function validateStream(
       const isEncryptedPlaylist = /#EXT-X-KEY:METHOD=AES-128/i.test(mediaPlaylistText);
       const { segmentUrl, durationSec } = extractFirstMediaSegment(mediaPlaylistText, mediaPlaylistBase);
       if (segmentUrl && Date.now() < probeDeadline) {
-        const segProbe = await probeBinarySegment(segmentUrl, smartHeaders, remBudget(3000), {
+        const segHeaders = prepareOutgoingStreamHeaders(smartHeaders, false);
+        delete segHeaders["X-Sp"];
+        delete segHeaders["x-sp"];
+        const segProbe = await probeBinarySegment(segmentUrl, segHeaders, remBudget(3000), {
           allowEncryptedBinary: isEncryptedPlaylist,
         });
         r.segmentBytes = segProbe.bytes;
@@ -745,7 +770,7 @@ export async function validateStream(
     }
 
     // Verify first media bytes for direct video URLs
-    const segProbe = await probeBinarySegment(url, smartHeaders, remBudget(3500));
+    const segProbe = await probeBinarySegment(url, prepareOutgoingStreamHeaders(smartHeaders, false), remBudget(3500));
     r.segmentBytes = segProbe.bytes;
     r.segmentVerified = segProbe.ok;
     if (!segProbe.ok) {

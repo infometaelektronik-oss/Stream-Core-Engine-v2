@@ -132,7 +132,7 @@ function penalizeChronicFailingDomains(): number {
       `SELECT domain, score, success_count, ban_count, timeout_count, dead_count, cooldown_until
        FROM source_reliability
        WHERE score < 35
-         AND (ban_count + timeout_count + dead_count) >= 5
+         AND (ban_count >= 5 OR timeout_count >= 10)
          AND (cooldown_until IS NULL OR cooldown_until < ?)
        LIMIT 10`
     )
@@ -147,6 +147,9 @@ function penalizeChronicFailingDomains(): number {
 
   let penalized = 0;
   for (const row of rows) {
+    if (/(fastplay|setplay|hotstream|hdfilmcehennemi|hdonlineizle|infilmizle|ddizi|trdiziizle|puhutv|showtv|kanald|trt)/i.test(row.domain)) {
+      continue;
+    }
     recordDomainOutcome(row.domain, row.ban_count >= row.timeout_count ? "ban" : "timeout", {
       retryAfterSec: 1800,
     });
@@ -176,19 +179,13 @@ export async function runAiMaintenanceAgent(): Promise<AiAgentSummary> {
     // Task 1: Penalize chronically failing/banned domains in DB
     summary.domainsPenalized = penalizeChronicFailingDomains();
 
-    // Task 1b: Live TV AI Deduplication (keep max 3 mirrors per channel) & purge confirmed dead rows (3+ failures)
+    // Task 1b: Safe non-destructive deduplication (marks excess verified mirrors inactive without deleting user catalog)
     try {
-      const dedup = deduplicateLiveChannelsInDb(3);
+      const dedup = deduplicateLiveChannelsInDb(5);
       if (dedup.removed > 0) {
-        logDecision("ok", `AI Ajan Canlı TV tekrarlarını temizledi: ${dedup.removed} fazla ayna silindi.`, {
+        logDecision("ok", `AI Ajan Canlı TV yedek aynalarını düzenledi: ${dedup.removed} fazla ayna pasif yedek yapıldı.`, {
           removed: dedup.removed,
         });
-      }
-      const deadRows = getRawDb()
-        .prepare("SELECT id FROM autonomous_streams WHERE status = 'dead' AND failure_count >= 3 LIMIT 25")
-        .all() as Array<{ id: string }>;
-      for (const dr of deadRows) {
-        autoDeleteDeadStream({ id: dr.id, reason: "AI Ajan kalıcı ölü akış temizliği (3+ hata)", classification: "kesin_olu" });
       }
     } catch {}
 
@@ -426,6 +423,64 @@ JSON: {"updates": [{"id": string, "releaseYear": number|null, "broadcaster": str
       }
     } catch {
       /* keep catalog_audit non-fatal */
+    }
+
+    // Task 6: Run `quality_shield` AI role on recently added active streams lacking quality_tier or bitrate verification
+    try {
+      const qualityCheckRows = getRawDb()
+        .prepare(
+          `SELECT id, title, stream_url, quality_tier, referer_url
+           FROM autonomous_streams
+           WHERE status = 'active'
+             AND (quality_tier IS NULL OR quality_tier = '' OR quality_tier = 'Bilinmiyor')
+           ORDER BY updated_at DESC
+           LIMIT 10`
+        )
+        .all() as Array<{
+        id: string;
+        title: string;
+        stream_url: string;
+        quality_tier: string | null;
+        referer_url: string | null;
+      }>;
+
+      if (qualityCheckRows.length > 0) {
+        const shieldRes = await runRoleStructuredTask<{
+          audits?: Array<{ id: string; qualityTier?: string | null; needsReferer?: boolean }>;
+        }>(
+          "quality_shield",
+          "Verilen aktif akış URL'lerinden tahmini kalite sınıfını (4K, 1080p, 720p, 480p) ve yayıncı Referer gereksinimini denetle.",
+          `Akışlar:\n${qualityCheckRows.map((r) => `- id=${r.id} | title="${r.title}" | url=${r.stream_url} | ref=${r.referer_url || ""}`).join("\n")}\nJSON: {"audits": [{"id": string, "qualityTier": string|null, "needsReferer": boolean}]}`,
+          () => ({
+            audits: qualityCheckRows.map((r) => {
+              const lower = r.stream_url.toLowerCase();
+              const qualityTier = /2160|4k|uhd/.test(lower)
+                ? "4K"
+                : /1080|fhd/.test(lower)
+                ? "1080p"
+                : /720|\bhd\b/.test(lower)
+                ? "720p"
+                : /480|360|\bsd\b/.test(lower)
+                ? "480p"
+                : "720p";
+              return { id: r.id, qualityTier, needsReferer: /hotstream|fastplay|setplay/i.test(lower) };
+            }),
+          })
+        );
+        const validSet = new Set(qualityCheckRows.map((r) => r.id));
+        const qStmt = getRawDb().prepare(
+          `UPDATE autonomous_streams
+           SET quality_tier = COALESCE(NULLIF(quality_tier, ''), ?), updated_at = ?
+           WHERE id = ?`
+        );
+        const nowIso = new Date().toISOString();
+        for (const a of shieldRes.data?.audits || []) {
+          if (!a?.id || !validSet.has(a.id) || !a.qualityTier) continue;
+          qStmt.run(String(a.qualityTier).slice(0, 20), nowIso, a.id);
+        }
+      }
+    } catch {
+      /* keep quality_shield non-fatal */
     }
 
     logDecision(

@@ -4,12 +4,15 @@ import {
   getAiRoleConfigs,
   saveAiRoleConfig,
   getProviderAvailabilityList,
+  getRoleSkillSpec,
+  getMultiAiRoleDashboardState,
   aiVerifyStreamPreAdmit,
   aiTriageCrawlJobs,
   aiPlanTvBroNavigation,
+  type AiRoleId,
 } from "./ai-router.server";
 
-test("role configs expose all 6 operational AI roles and persist updates", () => {
+test("role configs expose all 12 operational AI roles with distinct specialized models, bound skill files, and persist updates", () => {
   const defaults = getAiRoleConfigs();
   assert.ok(defaults.catalog_audit);
   assert.ok(defaults.active_guard);
@@ -17,17 +20,49 @@ test("role configs expose all 6 operational AI roles and persist updates", () =>
   assert.ok(defaults.pending_verify);
   assert.ok(defaults.forum_validator);
   assert.ok(defaults.tvbro_playwright);
+  assert.ok(defaults.vod_classifier);
+  assert.ok(defaults.discovery_planner);
+  assert.ok(defaults.dead_stream_doctor);
+  assert.ok(defaults.epg_matcher);
+  assert.ok(defaults.playlist_surgeon);
+  assert.ok(defaults.quality_shield);
 
-  const updated = saveAiRoleConfig({
-    forum_validator: { primaryProvider: "openai", primaryModel: "gpt-5", enabled: true },
-  });
-  assert.equal(updated.forum_validator.primaryProvider, "openai");
-  assert.equal(updated.forum_validator.primaryModel, "gpt-5");
+  const distinctModels = new Set(Object.values(defaults).map((r) => `${r.primaryProvider}:${r.primaryModel}`));
+  assert.equal(distinctModels.size, 12);
+
+  for (const roleId of Object.keys(defaults) as AiRoleId[]) {
+    const spec = getRoleSkillSpec(roleId);
+    assert.equal(spec.loaded, true, `Skill file missing for ${roleId}: ${spec.filePath}`);
+    assert.ok(spec.rules.includes("Zorunlu Kurallar"), `Skill rules incomplete for ${roleId}`);
+  }
+
+  const dash = getMultiAiRoleDashboardState();
+  assert.equal(dash.roles.length, 12);
+  assert.ok(dash.roles.every((r) => Boolean(r.skillFile) && r.skillLoaded === true));
+
+  const originalForum = structuredClone(defaults.forum_validator);
+  try {
+    const updated = saveAiRoleConfig({
+      forum_validator: { primaryProvider: "openai", primaryModel: "gpt-5", enabled: true },
+    });
+    assert.equal(updated.forum_validator.primaryProvider, "openai");
+    assert.equal(updated.forum_validator.primaryModel, "gpt-5");
+  } finally {
+    saveAiRoleConfig({
+      forum_validator: {
+        primaryProvider: originalForum.primaryProvider,
+        primaryModel: originalForum.primaryModel,
+        fallbackChain: originalForum.fallbackChain,
+        enabled: originalForum.enabled,
+      },
+    });
+  }
 
   const providers = getProviderAvailabilityList();
   assert.ok(providers.some((p) => p.provider === "local_heuristic" && p.configured));
   assert.ok(providers.some((p) => p.provider === "claude"));
   assert.ok(providers.some((p) => p.provider === "openai"));
+  assert.ok(providers.some((p) => p.provider === "openrouter" && p.availableModels.length >= 12));
   assert.ok(providers.some((p) => p.provider === "gemini"));
 });
 

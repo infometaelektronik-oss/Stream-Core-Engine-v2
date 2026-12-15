@@ -1,5 +1,10 @@
 import { getRawDb } from "./db";
 import { smartHeuristicResolve } from "./scraper/nlp.server";
+import {
+  isNewsStreamOrProgram,
+  detectVodAudioLanguage,
+  detectPlatformBrand,
+} from "./turkish-cinema-classifier";
 import crypto from "crypto";
 
 function computeTvBroPriority(opts: { tier: string; responseMs: number; baseScore: number }): number {
@@ -8,7 +13,7 @@ function computeTvBroPriority(opts: { tier: string; responseMs: number; baseScor
   return Math.min(100, Math.max(10, opts.baseScore + tierBonus + speedBonus));
 }
 
-export type BrowseTargetType = "auto" | "live_tv" | "movie" | "series";
+export type BrowseTargetType = "auto" | "live_tv" | "movie" | "series" | "news";
 
 export interface CapturePersistInput {
   url: string;
@@ -32,7 +37,7 @@ export interface PersistedBrowseStream {
   id: string;
   persistedTitle: string;
   persistedCategory: string;
-  persistedType: "live_tv" | "movie" | "series";
+  persistedType: "live_tv" | "movie" | "series" | "news";
   streamUrl: string;
   isNew: boolean;
 }
@@ -102,10 +107,12 @@ export function deriveCleanStreamTitle(rawTitle: string | undefined, url: string
 export function classifyBrowseCapture(input: CapturePersistInput): {
   resolvedTitle: string;
   resolvedCategory: string;
-  persistedType: "live_tv" | "movie" | "series";
+  persistedType: "live_tv" | "movie" | "series" | "news";
   qualityTier: string;
   resolution: string;
   streamType: "hls" | "dash" | "mp4";
+  audioLang: string | null;
+  platformBrand: string | null;
 } {
   const url = input.url.trim();
   const title = deriveCleanStreamTitle(input.title, url, input.referer);
@@ -115,25 +122,36 @@ export function classifyBrowseCapture(input: CapturePersistInput): {
     source: input.referer || "TV-Bro Web Motoru",
   });
 
-  let persistedType: "live_tv" | "movie" | "series" = "live_tv";
+  let persistedType: "live_tv" | "movie" | "series" | "news" = "live_tv";
   const target = input.targetType || "auto";
 
-  if (target === "movie") {
+  const isNewsProgram = isNewsStreamOrProgram({
+    title,
+    stream_url: url,
+    category: heuristic.category,
+    source_website: input.referer,
+  });
+
+  if (target === "news") {
+    persistedType = "news";
+  } else if (target === "movie") {
     persistedType = "movie";
   } else if (target === "series") {
-    persistedType = "series";
+    persistedType = isNewsProgram ? "news" : "series";
   } else if (target === "live_tv") {
     persistedType = "live_tv";
   } else {
     const combined = `${title} ${url} ${input.referer || ""}`.toLowerCase();
-    if (
-      /b[oö]l[uü]m|sezon|dizipal|ddizi|episode|s\d{1,2}e\d{1,2}/i.test(combined)
-    ) {
+    if (isNewsProgram) {
+      persistedType = /haber|b[uü]lten|hafta\s*sonu|ana\s*haber|kahvalt[ıi]|g[uü]n\s*ortas[ıi]|-video\.htm|\/haber\//i.test(combined)
+        ? "news"
+        : "live_tv";
+    } else if (/b[oö]l[uü]m|sezon|dizipal|ddizi|episode|s\d{1,2}e\d{1,2}/i.test(combined)) {
       persistedType = "series";
     } else if (
       url.toLowerCase().includes(".mp4") ||
       url.toLowerCase().includes(".mkv") ||
-      /\/manifests\/[^?\s]+\/master\.txt|hotstream\.club\/list\/|hdonlineizle|filmlerss|hdfilmcehennemi|filmmakinesi|fullhdfilmizlesene/i.test(combined) ||
+      /\/manifests\/[^?\s]+\/master\.txt|hotstream\.club\/list\/|hdonlineizle|filmlerss|hdfilmcehennemi|filmakinesi|filmmakinesi|fullhdfilmizlesene|yesilcamtv/i.test(combined) ||
       /film|movie|sinema|izle|hdfilm/i.test(combined)
     ) {
       persistedType = "movie";
@@ -143,13 +161,35 @@ export function classifyBrowseCapture(input: CapturePersistInput): {
   }
 
   let resolvedCategory = heuristic.category;
-  if (persistedType === "movie") {
+  if (persistedType === "news") {
+    resolvedCategory = "Haber Programları";
+  } else if (persistedType === "movie") {
     resolvedCategory = "Filmler (TV-Bro)";
   } else if (persistedType === "series") {
     resolvedCategory = "Diziler (TV-Bro)";
   } else if (!resolvedCategory || resolvedCategory === "Genel") {
     resolvedCategory = "Canlı TV (TV-Bro)";
   }
+
+  const platformBrand = detectPlatformBrand(
+    title,
+    url,
+    input.source,
+    input.referer,
+    resolvedCategory
+  );
+
+  const audioLang =
+    persistedType === "movie" || persistedType === "series"
+      ? detectVodAudioLanguage(
+          title,
+          url,
+          resolvedCategory,
+          input.source,
+          input.referer,
+          input.variants
+        )
+      : null;
 
   const lowerUrl = url.toLowerCase();
   const streamType: "hls" | "dash" | "mp4" =
@@ -171,6 +211,8 @@ export function classifyBrowseCapture(input: CapturePersistInput): {
     qualityTier,
     resolution,
     streamType,
+    audioLang,
+    platformBrand,
   };
 }
 
@@ -197,7 +239,7 @@ export function persistCapturedStreamToDb(input: CapturePersistInput): Persisted
   if (input.cookies) customHeaders.Cookie = input.cookies;
   if (input.userAgent) customHeaders["User-Agent"] = input.userAgent;
 
-  const basePriority = classified.persistedType === "live_tv" ? 92 : 82;
+  const basePriority = classified.persistedType === "live_tv" || classified.persistedType === "news" ? 92 : 82;
   const priority = computeTvBroPriority({
     tier: classified.qualityTier,
     responseMs: input.responseMs || 180,
@@ -211,8 +253,13 @@ export function persistCapturedStreamToDb(input: CapturePersistInput): Persisted
   const sourceLabel = input.source || "TV-Bro Web Motoru";
   const normalizedTitle = classified.resolvedTitle.toLowerCase().replace(/[^a-z0-9]/g, "") || null;
   const serializedHeaders = Object.keys(customHeaders).length > 0 ? JSON.stringify(customHeaders) : "{}";
-
   const serializedVariants = Array.isArray(input.variants) ? JSON.stringify(input.variants) : "[]";
+  const geoCountry =
+    classified.audioLang === "yerli" || classified.persistedType === "news" || classified.persistedType === "live_tv"
+      ? "TR"
+      : classified.audioLang === "dublaj" || classified.audioLang === "altyazili"
+      ? "GLOBAL"
+      : "TR";
 
   if (existing) {
     db.prepare(
@@ -233,7 +280,9 @@ export function persistCapturedStreamToDb(input: CapturePersistInput): Persisted
            source_website = ?,
            priority = ?,
            failure_count = 0,
-           geo_country = 'TR',
+           geo_country = ?,
+           audio_lang = COALESCE(?, audio_lang),
+           platform_brand = COALESCE(?, platform_brand),
            last_checked_at = ?,
            updated_at = ?
        WHERE id = ?`
@@ -251,6 +300,9 @@ export function persistCapturedStreamToDb(input: CapturePersistInput): Persisted
       sourceLabel,
       input.referer || null,
       priority,
+      geoCountry,
+      classified.audioLang,
+      classified.platformBrand,
       nowIso,
       nowIso,
       existing.id
@@ -282,8 +334,8 @@ export function persistCapturedStreamToDb(input: CapturePersistInput): Persisted
       resolution, source, source_website, custom_headers, failover_group,
       status, quarantine_reason, failure_count, last_checked_at, is_active,
       quality_tier, bitrate_kbps, variants, response_ms, priority, geo_country,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, 0, ?, 1, ?, ?, ?, ?, ?, 'TR', ?, ?)`
+      audio_lang, platform_brand, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, 0, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     newId,
     classified.resolvedTitle,
@@ -302,6 +354,9 @@ export function persistCapturedStreamToDb(input: CapturePersistInput): Persisted
     serializedVariants,
     input.responseMs || 180,
     priority,
+    geoCountry,
+    classified.audioLang,
+    classified.platformBrand,
     nowIso,
     nowIso
   );

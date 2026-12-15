@@ -42,6 +42,9 @@ import {
   ShieldCheck,
   Cloud,
   Star,
+  Newspaper,
+  Layers,
+  Terminal,
 } from "lucide-react";
 import { api, type OverviewResponse, type ResourcesResponse, type StreamItem } from "../lib/api-client";
 import { PoolStatusDonut, SparklineSvg, TelemetryAreaChart } from "./OverviewCharts";
@@ -50,6 +53,9 @@ import type { UserPlaylistPresetDoc } from "../lib/firebase";
 
 const HlsPlayerModal = lazy(() => import("./HlsPlayerModal").then((m) => ({ default: m.HlsPlayerModal })));
 const VodTab = lazy(() => import("./VodTab").then((m) => ({ default: m.VodTab })));
+const NewsTab = lazy(() => import("./NewsTab").then((m) => ({ default: m.NewsTab })));
+const ForeignSeriesTab = lazy(() => import("./ForeignSeriesTab").then((m) => ({ default: m.ForeignSeriesTab })));
+const TvProgramsTab = lazy(() => import("./TvProgramsTab").then((m) => ({ default: m.TvProgramsTab })));
 const TurkishCinemaTab = lazy(() => import("./TurkishCinemaTab").then((m) => ({ default: m.TurkishCinemaTab })));
 const M3uExportModal = lazy(() => import("./M3uExportModal").then((m) => ({ default: m.M3uExportModal })));
 const TriAgentModal = lazy(() => import("./TriAgentModal").then((m) => ({ default: m.TriAgentModal })));
@@ -78,7 +84,10 @@ interface Props {
 const TABS = [
   { id: "overview", label: "Genel Bakış", icon: Activity },
   { id: "streams", label: "Canlı TV & Akışlar", icon: Waves },
+  { id: "news", label: "Haberler", icon: Newspaper },
   { id: "vod", label: "Film & Dizi", icon: Film },
+  { id: "foreign_series", label: "Platform & Yabancı", icon: Layers },
+  { id: "tv_programs", label: "TV & Komedi", icon: Tv },
   { id: "turkish_cinema", label: "Türk Sineması", icon: Clapperboard },
   { id: "tvbro", label: "TV-Bro & Forumlar", icon: Tv },
   { id: "ai_engine", label: "Yapay Zeka Süreçleri", icon: BrainCircuit },
@@ -155,7 +164,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
   const [globalSearch, setGlobalSearch] = useState("");
   const [masterProgress, setMasterProgress] = useState<string | null>(null);
   const [streamsPreset, setStreamsPreset] = useState<{
-    filterMode?: "all" | "tr" | "livetv" | "m3u" | "vod";
+    filterMode?: "all" | "tr" | "livetv" | "m3u";
     tier?: string;
     status?: string;
     q?: string;
@@ -255,15 +264,35 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
     try {
       const res = await api.runEngine(task);
       const msg =
-        task === "media_crawler"
+        task === "health"
+          ? res.message ||
+            res.result?.message ||
+            `Sağlık Taraması tamamlandı (${res.result?.checked || 0} kontrol, ${res.result?.restored || 0} onarıldı, Skor: %${res.result?.healthScore ?? 100})`
+          : task === "media_crawler"
           ? `Yerli dizi & film kazıma görevi tamamlandı (${res.result?.itemsDiscovered || 0} içerik bulundu, ${res.result?.streamsAdded || 0} yeni akış eklendi)`
           : task === "vod_worker"
-          ? `Film ve Dizi kuyruğu işlendi (${res.result?.processedCount || 0} içerik ayrıştırıldı, ${res.result?.activeStreams || 0} aktif stream doğrulandı)`
-          : `${task} görevi başarıyla tamamlandı`;
+          ? `Film ve Dizi kuyruğu işlendi (${res.result?.processedCount || res.result?.processed || 0} içerik ayrıştırıldı, ${res.result?.activeStreams || res.result?.streamsFound || 0} aktif stream doğrulandı)`
+          : res.message || `${task} görevi başarıyla tamamlandı`;
       showToast(msg, "ok");
-      loadData();
+      await loadData(true);
     } catch (err: any) {
       showToast(err.message || `${task} görevi sırasında hata oluştu`, "err");
+    } finally {
+      setRunningTask(null);
+    }
+  };
+
+  const handleRunStandaloneMediaCrawlerPy = async () => {
+    setRunningTask("media_crawler_py");
+    try {
+      const res = await api.runMediaCrawlerPy({ pages: 1, enqueue: true });
+      showToast(
+        res.message || `media_crawler.py tamamlandı (${res.count || 0} içerik, ${res.enqueued || 0} kuyruğa alındı)`,
+        "ok"
+      );
+      await loadData(true);
+    } catch (err: any) {
+      showToast(err.message || "Bağımsız media_crawler.py çalıştırılamadı", "err");
     } finally {
       setRunningTask(null);
     }
@@ -586,7 +615,20 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
                         className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-indigo-500/10 text-slate-200 text-xs transition-colors disabled:opacity-40"
                       >
                         <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                        <span>Medya Kazıma (media_crawler)</span>
+                        <span>Medya Kazıma (Otomatik Tarayıcı)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={runningTask !== null}
+                        onClick={() => {
+                          handleRunStandaloneMediaCrawlerPy();
+                          setIsToolsMenuOpen(false);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-indigo-500/10 text-emerald-200 text-xs transition-colors disabled:opacity-40"
+                      >
+                        <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>media_crawler.py (Bağımsız)</span>
                       </button>
 
                       <button
@@ -625,7 +667,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
                         className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-indigo-500/10 text-slate-200 text-xs transition-colors"
                       >
                         <FileCode2 className="h-3.5 w-3.5 text-blue-400" />
-                        <span>Çekirdek Motor (.py)</span>
+                        <span>CossTMEngine &amp; .py Modülleri</span>
                       </button>
                       <button
                         type="button"
@@ -721,7 +763,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
         </header>
 
         {/* Main Workspace Content */}
-        <main className="mx-auto max-w-7xl flex-1 w-full space-y-6 px-4 sm:px-6 py-6">
+        <main className="mx-auto max-w-7xl flex-1 w-full min-w-0 space-y-6 px-4 sm:px-6 py-6">
           <Suspense
             fallback={
               <div className="py-16 flex items-center justify-center gap-2 text-xs font-mono text-indigo-300">
@@ -771,11 +813,35 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
               />
             )}
 
+            {tab === "news" && (
+              <NewsTab
+                onPreview={(stream) => setPreviewStream(stream)}
+                onRefreshOverview={() => loadData(true)}
+                showToast={showToast}
+              />
+            )}
+
             {tab === "vod" && (
               <VodTab
                 onPreview={(stream) => setPreviewStream(stream)}
                 showToast={showToast}
                 onOpenM3u={() => setIsM3uModalOpen(true)}
+              />
+            )}
+
+            {tab === "foreign_series" && (
+              <ForeignSeriesTab
+                onPreview={(stream) => setPreviewStream(stream)}
+                onRefreshOverview={() => loadData(true)}
+                showToast={showToast}
+              />
+            )}
+
+            {tab === "tv_programs" && (
+              <TvProgramsTab
+                onPreview={(stream) => setPreviewStream(stream)}
+                onRefreshOverview={() => loadData(true)}
+                showToast={showToast}
               />
             )}
 
@@ -818,7 +884,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
                 aiStatus={aiStatus}
                 generatingAiQueries={generatingAiQueries}
                 onGenerateAiQueries={handleGenerateAiQueries}
-                onRefresh={loadData}
+                onRefresh={() => loadData(true)}
                 showToast={showToast}
               />
             )}
@@ -842,11 +908,13 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
                     setTab("turkish_cinema");
                     return;
                   }
+                  if (preset.filterType === "movie" || preset.filterType === "series") {
+                    setTab("vod");
+                    return;
+                  }
                   const mappedMode =
                     preset.filterType === "live_tv"
                       ? "livetv"
-                      : preset.filterType === "movie" || preset.filterType === "series"
-                      ? "vod"
                       : "all";
                   setStreamsPreset({
                     filterMode: mappedMode,
@@ -953,7 +1021,7 @@ function OverviewTab({
   onOpenReportDrawer: () => void;
   onRefresh: () => void;
   showToast: (msg: string, type?: "ok" | "err") => void;
-  onOpenStreamsWithPreset: (preset: { filterMode?: "all" | "tr" | "livetv" | "m3u" | "vod"; tier?: string; status?: string }) => void;
+  onOpenStreamsWithPreset: (preset: { filterMode?: "all" | "tr" | "livetv" | "m3u"; tier?: string; status?: string }) => void;
   onKpiAction: (kind: "total" | "active" | "queued" | "fhd") => void;
 }) {
   const [recentStreams, setRecentStreams] = useState<StreamItem[]>([]);
@@ -1165,13 +1233,13 @@ function OverviewTab({
 
       {/* Row 1B: Film & Dizi (VOD) Breakdown + AI Transparency Card */}
       <div className="grid gap-4 lg:grid-cols-12">
-        <section className="lg:col-span-7 glass-panel rounded-2xl p-5 space-y-4">
+        <section className="lg:col-span-7 min-w-0 glass-panel rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 flex items-center justify-center">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 flex items-center justify-center shrink-0">
                 <Film className="w-4 h-4" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-sm font-bold text-white">Film &amp; Dizi (VOD) ve Türk Sineması Dağılımı</h2>
                 <p className="text-[11px] text-slate-400">
                   Canlı TV kanallarından ayrı olarak veritabanındaki VOD havuzunun gerçek dökümü
@@ -1196,7 +1264,7 @@ function OverviewTab({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
             <button
               type="button"
               onClick={() => onOpenTab("vod")}
@@ -1218,7 +1286,7 @@ function OverviewTab({
             >
               <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
                 <Tv className="w-3 h-3 text-violet-400" />
-                <span>Dizi Bölümleri (1→Son)</span>
+                <span>Yerli Diziler (1→Son)</span>
               </div>
               <div className="text-lg font-black text-white font-mono tabular-nums mt-1">
                 {Number(streamStats.vodSeries || 0).toLocaleString("tr-TR")}
@@ -1227,15 +1295,43 @@ function OverviewTab({
 
             <button
               type="button"
-              onClick={() => onOpenTab("vod")}
-              className="p-3 rounded-xl bg-black/50 backdrop-blur-md border border-white/10 hover:border-emerald-400/35 text-left transition-colors"
+              onClick={() => onOpenTab("foreign_series")}
+              className="p-3 rounded-xl bg-black/50 backdrop-blur-md border border-white/10 hover:border-fuchsia-400/35 text-left transition-colors"
             >
-              <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
-                <Sparkles className="w-3 h-3 text-emerald-400" />
-                <span>Full HD 1080p VOD</span>
+              <div className="text-[10px] font-mono text-fuchsia-300 flex items-center gap-1">
+                <Layers className="w-3 h-3 text-fuchsia-400" />
+                <span>Platform &amp; Yabancı Dizi</span>
               </div>
-              <div className="text-lg font-black text-emerald-300 font-mono tabular-nums mt-1">
-                {Number(streamStats.vodFhd || 0).toLocaleString("tr-TR")}
+              <div className="text-lg font-black text-fuchsia-200 font-mono tabular-nums mt-1">
+                {Number(streamStats.vodForeignSeries || 0).toLocaleString("tr-TR")}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenTab("tv_programs")}
+              className="p-3 rounded-xl bg-black/50 backdrop-blur-md border border-white/10 hover:border-amber-400/35 text-left transition-colors"
+            >
+              <div className="text-[10px] font-mono text-amber-300 flex items-center gap-1">
+                <Tv className="w-3 h-3 text-amber-400" />
+                <span>TV &amp; Komedi Programları</span>
+              </div>
+              <div className="text-lg font-black text-amber-200 font-mono tabular-nums mt-1">
+                {Number(streamStats.programCount || 0).toLocaleString("tr-TR")}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenTab("news")}
+              className="p-3 rounded-xl bg-black/50 backdrop-blur-md border border-white/10 hover:border-cyan-400/35 text-left transition-colors"
+            >
+              <div className="text-[10px] font-mono text-cyan-300 flex items-center gap-1">
+                <Newspaper className="w-3 h-3 text-cyan-400" />
+                <span>Haberler &amp; Bülten</span>
+              </div>
+              <div className="text-lg font-black text-cyan-200 font-mono tabular-nums mt-1">
+                {Number(streamStats.newsCount || 0).toLocaleString("tr-TR")}
               </div>
             </button>
 
@@ -1263,6 +1359,17 @@ function OverviewTab({
 
             <button
               type="button"
+              onClick={() => onOpenTab("vod")}
+              className="p-3 rounded-xl bg-black/50 backdrop-blur-md border border-white/10 hover:border-emerald-400/35 text-left transition-colors"
+            >
+              <div className="text-[10px] font-mono text-emerald-300">Türkçe Dublaj / Altyazılı</div>
+              <div className="text-sm font-black text-emerald-200 font-mono tabular-nums mt-1.5">
+                {Number(streamStats.vodDublaj || 0).toLocaleString("tr-TR")} / {Number(streamStats.vodAltyazili || 0).toLocaleString("tr-TR")}
+              </div>
+            </button>
+
+            <button
+              type="button"
               onClick={() => onOpenStreamsWithPreset({ filterMode: "all", status: "quarantined" })}
               className="p-3 rounded-xl bg-black/50 backdrop-blur-md border border-white/10 hover:border-rose-400/35 text-left transition-colors"
             >
@@ -1275,11 +1382,11 @@ function OverviewTab({
         </section>
 
         {/* AI Ne Tarıyor / Neleri Hariç Tutuyor? Transparency Card */}
-        <section className="lg:col-span-5 glass-panel rounded-2xl p-5 flex flex-col justify-between space-y-3">
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-2.5">
-              <div className="flex items-center gap-2">
-                <BrainCircuit className="w-4 h-4 text-indigo-400" />
+        <section className="lg:col-span-5 min-w-0 glass-panel rounded-2xl p-5 flex flex-col justify-between space-y-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <BrainCircuit className="w-4 h-4 text-indigo-400 shrink-0" />
                 <h2 className="text-sm font-bold text-white">AI Ne Tarıyor / Neleri Hariç Tutuyor?</h2>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
@@ -1344,11 +1451,11 @@ function OverviewTab({
 
       {/* Row 1C: Live Multi-AI Execution & TV-Bro Playwright Connection Proof */}
       <div className="grid gap-4 lg:grid-cols-12">
-        <section className="lg:col-span-7 glass-panel rounded-2xl p-5 space-y-3">
+        <section className="lg:col-span-7 min-w-0 glass-panel rounded-2xl p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               <BrainCircuit className="w-4 h-4 text-indigo-400 shrink-0" />
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-sm font-bold text-white">Canlı 6 Rollü Yapay Zeka Çalışma Kanıtı</h2>
                 <p className="text-[11px] text-slate-400">
                   Her rolün fiilen çalıştırdığı işlem sayısı, son saat ve kullandığı model
@@ -1364,7 +1471,7 @@ function OverviewTab({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-300 tabular-nums border-b border-white/5 pb-2.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-slate-300 tabular-nums border-b border-white/5 pb-2.5">
             <span>
               Toplam AI Kararı: <strong className="text-white">{Number(overview.aiProof?.totalCalls || 0).toLocaleString("tr-TR")}</strong>
             </span>
@@ -1376,9 +1483,9 @@ function OverviewTab({
               <strong className="text-rose-300">{Number(overview.aiProof?.totalRejected || 0).toLocaleString("tr-TR")}</strong>
             </span>
             <span aria-hidden="true">·</span>
-            <span>
+            <span className="min-w-0 break-words">
               Son Çalışma:{" "}
-              <strong className="text-blue-300">
+              <strong className="text-blue-300 break-all">
                 {overview.aiProof?.lastRunAt
                   ? `${new Date(overview.aiProof.lastRunAt).toLocaleTimeString("tr-TR")} (${overview.aiProof.lastProvider}:${overview.aiProof.lastModel})`
                   : "İlk döngü bekleniyor"}
@@ -1390,7 +1497,7 @@ function OverviewTab({
             {(overview.aiProof?.roles || []).map((role) => (
               <div
                 key={role.roleId}
-                className="rounded-xl border border-white/12 bg-black/55 backdrop-blur-md px-3 py-2 space-y-1"
+                className="min-w-0 rounded-xl border border-white/12 bg-black/55 backdrop-blur-md px-3 py-2 space-y-1"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-white truncate">{role.label}</span>
@@ -1408,12 +1515,12 @@ function OverviewTab({
           </div>
         </section>
 
-        <section className="lg:col-span-5 glass-panel rounded-2xl p-5 flex flex-col justify-between space-y-3">
-          <div className="space-y-2.5">
+        <section className="lg:col-span-5 min-w-0 glass-panel rounded-2xl p-5 flex flex-col justify-between space-y-3">
+          <div className="space-y-2.5 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <Tv className="w-4 h-4 text-blue-400 shrink-0" />
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-sm font-bold text-white">TV-Bro Playwright Bağlantı Kanıtı</h2>
                   <p className="text-[11px] text-slate-400">Motor içi Chromium ajan durumu ve son ziyaretler</p>
                 </div>
@@ -1428,7 +1535,7 @@ function OverviewTab({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono text-slate-300 tabular-nums border-b border-white/5 pb-2.5">
-              <span className={overview.tvBroProof?.playwrightReady ? "text-emerald-300 font-semibold" : "text-amber-300 font-semibold"}>
+              <span className={`${overview.tvBroProof?.playwrightReady ? "text-emerald-300 font-semibold" : "text-amber-300 font-semibold"} break-all`}>
                 {overview.tvBroProof?.playwrightReady
                   ? `Playwright Bağlı (${overview.tvBroProof.chromiumBinary || "chromium"})`
                   : "Chromium Bekleniyor"}
@@ -1478,10 +1585,10 @@ function OverviewTab({
 
       {/* Row 2: 8-Col Area Chart + 4-Col Donut Chart */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-8">
+        <div className="lg:col-span-8 min-w-0">
           <TelemetryAreaChart metrics={overview.metrics || []} />
         </div>
-        <div className="lg:col-span-4">
+        <div className="lg:col-span-4 min-w-0">
           <PoolStatusDonut
             total={total}
             active={activeCount}
@@ -1497,7 +1604,7 @@ function OverviewTab({
 
       {/* Row 3: 7-Col Recent Streams Table + 5-Col Quality & Source Reliability */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <section className="lg:col-span-7 glass-panel rounded-2xl p-6">
+        <section className="lg:col-span-7 min-w-0 glass-panel rounded-2xl p-6">
           <div className="flex items-center justify-between gap-3 mb-4">
             <div>
               <h2 className="text-sm font-bold text-white">Son Taranan &amp; Güncellenen Yayınlar</h2>
@@ -1534,6 +1641,8 @@ function OverviewTab({
                         ? "Film"
                         : (s.channel_type || s.type) === "series"
                         ? "Dizi"
+                        : (s.channel_type || s.type) === "news"
+                        ? "Haber"
                         : "Canlı TV"}
                     </td>
                     <td className="py-2.5 px-2.5 whitespace-nowrap">
@@ -1569,7 +1678,7 @@ function OverviewTab({
         </section>
 
         {/* 5-Col Quality & Source Reliability Progress Card */}
-        <section className="lg:col-span-5 glass-panel rounded-2xl p-6 flex flex-col justify-between">
+        <section className="lg:col-span-5 min-w-0 glass-panel rounded-2xl p-6 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 mb-4">
               <div>
@@ -1637,12 +1746,17 @@ function OverviewTab({
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-[11px] font-mono text-slate-400">
+          <div className="mt-4 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
             <span className="flex items-center gap-1.5">
               <Database className="w-3.5 h-3.5 text-blue-400" />
               <span>data/streams.db</span>
             </span>
-            <span className="text-emerald-400 font-semibold">● Yerel &amp; Sağlıklı</span>
+            <span className="text-emerald-400 font-semibold tabular-nums">
+              ● Sağlık Skoru: %{Number(engineStats.healthScore ?? 100)}
+              {engineStats.lastHealthCheckAt
+                ? ` · ${new Date(engineStats.lastHealthCheckAt).toLocaleTimeString("tr-TR")}`
+                : ""}
+            </span>
           </div>
         </section>
       </div>
@@ -1729,7 +1843,7 @@ function StreamsTab({
   onOpenTriAgent,
 }: {
   initialPreset?: {
-    filterMode?: "all" | "tr" | "livetv" | "m3u" | "vod";
+    filterMode?: "all" | "tr" | "livetv" | "m3u";
     tier?: string;
     status?: string;
     q?: string;
@@ -1743,7 +1857,7 @@ function StreamsTab({
   const [q, setQ] = useState(initialPreset?.q || "");
   const [tier, setTier] = useState(initialPreset?.tier || "");
   const [status, setStatus] = useState(initialPreset?.status || "");
-  const [filterMode, setFilterMode] = useState<"all" | "tr" | "livetv" | "m3u" | "vod">(
+  const [filterMode, setFilterMode] = useState<"all" | "tr" | "livetv" | "m3u">(
     initialPreset?.filterMode || "all"
   );
   const [streams, setStreams] = useState<StreamItem[]>([]);
@@ -1775,9 +1889,8 @@ function StreamsTab({
         tier: tier || undefined,
         status: status || undefined,
         onlyTurkish: filterMode === "tr",
-        onlyLiveTv: filterMode === "livetv",
+        onlyLiveTv: true,
         onlyM3u: filterMode === "m3u",
-        onlyVod: filterMode === "vod",
         limit: 150,
         offset,
       });
@@ -1986,16 +2099,6 @@ function StreamsTab({
                 onClick={() => setFilterMode("m3u")}
               >
                 Toplu M3U / IPTV
-              </button>
-              <button
-                className={`px-3 py-1 rounded-lg transition-colors font-medium flex items-center gap-1 ${
-                  filterMode === "vod"
-                    ? "bg-violet-500/20 text-violet-300 font-semibold"
-                    : "text-slate-400 hover:text-white"
-                }`}
-                onClick={() => setFilterMode("vod")}
-              >
-                Sinema / VOD
               </button>
             </div>
 
@@ -2314,6 +2417,15 @@ function DiscoveryTab({
     logs: string[];
   } | null>(null);
 
+  const [pyPages, setPyPages] = useState<number>(1);
+  const [runningPyCrawler, setRunningPyCrawler] = useState<boolean>(false);
+  const [pyStatus, setPyStatus] = useState<Awaited<ReturnType<typeof api.getMediaCrawlerPyStatus>> | null>(null);
+  const [pyRunResult, setPyRunResult] = useState<Awaited<ReturnType<typeof api.runMediaCrawlerPy>> | null>(null);
+
+  useEffect(() => {
+    api.getMediaCrawlerPyStatus().then(setPyStatus).catch(() => {});
+  }, []);
+
   const handleRunCrawler = async () => {
     setRunningCrawler(true);
     setCrawlerResult(null);
@@ -2329,6 +2441,25 @@ function DiscoveryTab({
       showToast(err.message || "Kazıma sırasında hata oluştu", "err");
     } finally {
       setRunningCrawler(false);
+    }
+  };
+
+  const handleRunStandalonePy = async () => {
+    setRunningPyCrawler(true);
+    setPyRunResult(null);
+    try {
+      const res = await api.runMediaCrawlerPy({ pages: pyPages, enqueue: true });
+      setPyRunResult(res);
+      showToast(
+        res.message || `media_crawler.py tamamlandı (${res.count} içerik, ${res.enqueued} kuyruğa eklendi)`,
+        "ok"
+      );
+      api.getMediaCrawlerPyStatus(true).then(setPyStatus).catch(() => {});
+      onRefresh();
+    } catch (err: any) {
+      showToast(err.message || "Bağımsız media_crawler.py çalıştırılamadı", "err");
+    } finally {
+      setRunningPyCrawler(false);
     }
   };
 
@@ -2403,63 +2534,125 @@ function DiscoveryTab({
         </div>
       </Card>
 
-      <Card
-        title="Yerli Dizi & Film Kazıma Motoru (media_crawler.py)"
-        badge="DDizi & DiziPal Entegre"
-      >
-        <p className="text-xs text-slate-400 leading-relaxed mb-4">
-          <code className="font-mono text-blue-300">media_crawler.py</code> algoritması ile DDizi (<code className="font-mono text-slate-300">ddizi.tel</code>), DiziPal (<code className="font-mono text-slate-300">dizipal1595.com</code>), Show TV ve Kanal D gibi yerli platformlardaki film ve dizi arşivi taranır, saf akışlar veritabanına işlenir.
-        </p>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card
+          title="Yerli Dizi & Film Kazıma Motoru"
+          badge="DDizi · DiziPal · FilmMakinesi"
+        >
+          <p className="text-xs text-slate-400 leading-relaxed mb-4">
+            DDizi (<code className="font-mono text-slate-300">ddizi.tel</code>), DiziPal, FilmMakinesi, FullHDFilmizlesene, Yeşilçam TV, Show TV, TRT 1, ATV, Kanal D, Star, NOW ve TV8 arşivlerini tarar.
+          </p>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-slate-300">Taranacak Sayfa Sayısı:</span>
-            <input
-              type="number"
-              min={1}
-              max={15}
-              value={crawlerPages}
-              onChange={(e) => setCrawlerPages(Math.max(1, Math.min(15, Number(e.target.value) || 3)))}
-              className={inputCls + " w-20 text-center"}
-            />
-          </div>
-          <button
-            className={btnCls}
-            disabled={runningCrawler}
-            onClick={handleRunCrawler}
-          >
-            {runningCrawler ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Yerli Siteler Taranıyor (media_crawler)...
-              </>
-            ) : (
-              <>
-                <Play className="h-4 w-4" />
-                Yerli Dizi & Film Kazımayı Başlat
-              </>
-            )}
-          </button>
-        </div>
-
-        {crawlerResult && (
-          <div className="mt-4 p-4 rounded-xl border border-white/15 bg-black/60 backdrop-blur-md text-xs text-slate-200 space-y-2 font-mono">
-            <div className="flex items-center gap-2 text-blue-300 font-bold font-sans">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              <span>
-                Tarama Başarıyla Tamamlandı: {crawlerResult.pagesScanned} sayfa tarandı, {crawlerResult.itemsDiscovered} içerik linki kuyruğa alındı, {crawlerResult.streamsAdded} yeni akış eklendi.
-              </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-300">Sayfa:</span>
+              <input
+                type="number"
+                min={1}
+                max={15}
+                value={crawlerPages}
+                onChange={(e) => setCrawlerPages(Math.max(1, Math.min(15, Number(e.target.value) || 3)))}
+                className={inputCls + " w-20 text-center"}
+              />
             </div>
-            {crawlerResult.logs && crawlerResult.logs.length > 0 && (
-              <div className="mt-2 pt-2 border-t border-white/10 space-y-1 text-[11px] text-slate-400">
-                {crawlerResult.logs.slice(-5).map((log, i) => (
-                  <div key={i} className="truncate">• {log}</div>
+            <button
+              className={btnCls}
+              disabled={runningCrawler}
+              onClick={handleRunCrawler}
+            >
+              {runningCrawler ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Yerli Siteler Taranıyor...
+                </>
+              ) : (
+                <>
+                  <Play className="h-4 w-4" />
+                  Yerli Dizi &amp; Film Kazımayı Başlat
+                </>
+              )}
+            </button>
+          </div>
+
+          {crawlerResult && (
+            <div className="mt-4 p-4 rounded-xl border border-white/15 bg-black/60 backdrop-blur-md text-xs text-slate-200 space-y-2 font-mono">
+              <div className="flex items-center gap-2 text-blue-300 font-bold font-sans">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <span>
+                  {crawlerResult.pagesScanned} sayfa tarandı, {crawlerResult.itemsDiscovered} içerik kuyruğa alındı, {crawlerResult.streamsAdded} yeni akış eklendi.
+                </span>
+              </div>
+              {crawlerResult.logs && crawlerResult.logs.length > 0 && (
+                <div className="mt-2 pt-2 border-t border-white/10 space-y-1 text-[11px] text-slate-400">
+                  {crawlerResult.logs.slice(-5).map((log, i) => (
+                    <div key={i} className="truncate">• {log}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+
+        <Card
+          title="Bağımsız media_crawler.py Modülü"
+          badge={pyStatus?.exists ? `${pyStatus.archiveCount || 0} Arşiv` : "Python Modülü"}
+        >
+          <p className="text-xs text-slate-400 leading-relaxed mb-4">
+            Kök dizindeki <code className="font-mono text-emerald-300">/media_crawler.py</code> dosyasını ayrı süreç olarak çalıştırır, çıktıyı <code className="font-mono text-slate-300">yerli_arsiv.txt</code> dosyasına yazar ve linkleri VOD kuyruğuna ekler.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-300">Sayfa:</span>
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={pyPages}
+                onChange={(e) => setPyPages(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+                className={inputCls + " w-20 text-center"}
+              />
+            </div>
+            <button
+              type="button"
+              className={btnCls}
+              disabled={runningPyCrawler}
+              onClick={handleRunStandalonePy}
+            >
+              {runningPyCrawler ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  media_crawler.py Çalışıyor...
+                </>
+              ) : (
+                <>
+                  <Terminal className="h-4 w-4" />
+                  Bağımsız media_crawler.py Çalıştır
+                </>
+              )}
+            </button>
+          </div>
+
+          {(pyRunResult || (pyStatus?.archivePreview?.length || 0) > 0) && (
+            <div className="mt-4 p-3.5 rounded-xl border border-white/15 bg-black/60 backdrop-blur-md text-xs text-slate-200 space-y-2 font-mono">
+              {pyRunResult && (
+                <div className="flex items-center gap-2 text-emerald-300 font-bold font-sans">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{pyRunResult.message}</span>
+                </div>
+              )}
+              <div className="space-y-1 max-h-36 overflow-auto text-[11px] text-slate-300">
+                {(pyRunResult?.items || pyStatus?.archivePreview || []).slice(0, 6).map((item, idx) => (
+                  <div key={`${item.link}-${idx}`} className="flex items-center justify-between gap-2 truncate border-b border-white/5 pb-1 last:border-0">
+                    <span className="truncate">[{item.platform}] {item.title}</span>
+                    <span className="text-slate-500 shrink-0">{item.type}</span>
+                  </div>
                 ))}
               </div>
-            )}
-          </div>
-        )}
-      </Card>
+            </div>
+          )}
+        </Card>
+      </div>
 
       <Card
         title="Otonom Keşif Kanalları & Portal Sorguları"

@@ -400,7 +400,7 @@ export function getConfiguredIntervals(overrides: Partial<SchedulerIntervals> = 
     tvBroAgentMs: overrides.tvBroAgentMs ?? numEnv("SCHED_TVBRO_AGENT_MS", 12 * 60_000),
     aiAgentMs: overrides.aiAgentMs ?? numEnv("SCHED_AI_AGENT_MS", 45 * 60_000),
     epgSyncMs: overrides.epgSyncMs ?? numEnv("SCHED_EPG_MS", 2 * 3600_000),
-    backupMs: overrides.backupMs ?? numEnv("SCHED_BACKUP_MS", 15 * 60_000),
+    backupMs: overrides.backupMs ?? numEnv("SCHED_BACKUP_MS", 5 * 60_000),
   };
 }
 
@@ -419,6 +419,7 @@ export interface SchedulerHandle {
 }
 
 const GLOBAL_SCHEDULER_KEY = "__cseSchedulerHandle";
+let cachedVodOverview: { atMs: number; data: ReturnType<typeof getVodOverviewData> } | null = null;
 
 function getGlobalSchedulerHandle(): SchedulerHandle | null {
   return ((globalThis as Record<string, unknown>)[GLOBAL_SCHEDULER_KEY] as SchedulerHandle | undefined) || null;
@@ -428,7 +429,42 @@ export function getActiveSchedulerStatus() {
   const handle = getGlobalSchedulerHandle();
   const config = getAutonomousVodConfig();
   const heartbeat = getAutonomousVodHeartbeat();
-  const vodOverview = getVodOverviewData();
+
+  const now = Date.now();
+  let vodOverview = cachedVodOverview?.data;
+  if (!vodOverview || now - (cachedVodOverview?.atMs || 0) > 10_000) {
+    try {
+      vodOverview = getVodOverviewData();
+      cachedVodOverview = { atMs: now, data: vodOverview };
+    } catch {
+      vodOverview = cachedVodOverview?.data || {
+        totalMovies: 0,
+        totalSeries: 0,
+        totalVodStreams: 0,
+        totalNonTurkishMovies: 0,
+        totalNonTurkishVodStreams: 0,
+        totalForeignSeries: 0,
+        totalTurkishSeries: 0,
+        totalDublaj: 0,
+        totalAltyazili: 0,
+        totalNews: 0,
+        totalTvPrograms: 0,
+        totalComedyPrograms: 0,
+        totalYerliPlatforms: 0,
+        totalYabanciPlatforms: 0,
+        totalYesilcam: 0,
+        totalTurkSinema: 0,
+        totalTurkishCinema: 0,
+        totalYesilcamFhd: 0,
+        totalTurkSinemaFhd: 0,
+        totalTurkishCinemaFhd: 0,
+        queuedVodJobs: 0,
+        runningVodJobs: 0,
+        completedVodJobs: 0,
+        platforms: [],
+      };
+    }
+  }
 
   return {
     daemonRunning: Boolean(handle?.getStatus().running),

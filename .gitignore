@@ -10,8 +10,9 @@ coverage/
 *.db-wal
 *.db-shm
 *.db-journal
-data/*.db*
-data/backup/*.db*
+data/streams-corrupt-*.db
+data/streams.db.pending-restore
+data/backup/streams-*.db
 public/core-stream-engine-latest.zip
 *.bundle
 __pycache__/

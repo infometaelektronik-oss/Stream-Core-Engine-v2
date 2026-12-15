@@ -2,10 +2,32 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { TURKISH_CHANNELS } from "./turkish-channels";
-import { HDFILMCEHENNEMI_MOVIES } from "./hdfilmcehennemi-catalog";
+import { HDFILMCEHENNEMI_MOVIES, HDFILMCEHENNEMI_PORTAL_SEEDS } from "./hdfilmcehennemi-catalog";
 import { TURKISH_SERIES_EPISODES } from "./turkish-series-catalog";
-import { PURE_VOD_SQL_CONDITION, YESILCAM_SQL_CONDITION, TURK_SINEMA_SQL_CONDITION } from "./turkish-cinema-classifier";
+import {
+  PURE_VOD_SQL_CONDITION,
+  PURE_LIVE_TV_SQL_CONDITION,
+  PURE_NEWS_SQL_CONDITION,
+  PURE_TV_PROGRAMS_SQL_CONDITION,
+  COMEDY_TV_PROGRAM_SQL_CONDITION,
+  TURKISH_PLATFORM_SQL_CONDITION,
+  FOREIGN_PLATFORM_SQL_CONDITION,
+  YESILCAM_SQL_CONDITION,
+  TURK_SINEMA_SQL_CONDITION,
+  FOREIGN_SERIES_SQL_CONDITION,
+  detectVodAudioLanguage,
+  detectPlatformBrand,
+  detectTvProgramCategory,
+  isTvOrComedyProgram,
+  isNewsStreamOrProgram,
+  deriveTitleFromSlugUrl,
+  computeIptvTaxonomy,
+  type VodAudioLang,
+  type MediaKind,
+  type OriginScope,
+} from "./turkish-cinema-classifier";
 import { isBlockedMediaDomainOrUrl, isArchiveOrPlaceholderSource } from "./url-blocklist";
 
 export interface StreamRow {
@@ -189,6 +211,34 @@ function tryReindexRepair(db: DatabaseSync): boolean {
 }
 
 function openAndInitDb(dbPath: string): DatabaseSync {
+  const pendingRestorePath = `${dbPath}.pending-restore`;
+  if (fs.existsSync(pendingRestorePath)) {
+    let probe: DatabaseSync | null = null;
+    try {
+      probe = new DatabaseSync(pendingRestorePath, { readOnly: true });
+      const ok = checkIntegrityOk(probe, true);
+      probe.close();
+      probe = null;
+      if (ok) {
+        for (const suffix of ["-wal", "-shm", "-journal"]) {
+          const sidecar = `${dbPath}${suffix}`;
+          if (fs.existsSync(sidecar)) {
+            try {
+              fs.unlinkSync(sidecar);
+            } catch {}
+          }
+        }
+        fs.renameSync(pendingRestorePath, dbPath);
+        console.log("[DB] Applied verified pending-restore snapshot atomically on startup.");
+      }
+    } catch (err: any) {
+      try {
+        probe?.close();
+      } catch {}
+      console.warn("[DB] Skipped invalid pending-restore snapshot:", err?.message);
+    }
+  }
+
   const db = new DatabaseSync(dbPath);
 
   // Set busy timeout so concurrent processes wait instead of locking
@@ -236,10 +286,10 @@ function openAndInitDb(dbPath: string): DatabaseSync {
     db.exec("PRAGMA cache_size = -64000;"); // 64MB cache
   } catch {}
 
-  // Verify database & B-tree index integrity on open; attempt zero-loss REINDEX first before triggering backup restore
+  // Verify database & B-tree index integrity on open (fast quick_check, full REINDEX only on anomaly)
   try {
-    const fullOk = checkIntegrityOk(db, true);
-    if (!fullOk) {
+    const quickOk = checkIntegrityOk(db, false);
+    if (!quickOk) {
       const reindexed = tryReindexRepair(db);
       if (!reindexed) {
         try {
@@ -325,12 +375,18 @@ export function salvageDatabaseFromFile(
         maxId = 100000;
       }
       if (maxId > 0) {
+        const srcCols = new Set(
+          (src.prepare("PRAGMA table_info(autonomous_streams)").all() as Array<{ name: string }>).map((c) => c.name)
+        );
+        const colOrNull = (name: string) => (srcCols.has(name) ? name : `NULL AS ${name}`);
         const selectRow = src.prepare(
           `SELECT id, title, normalized_title, type, category, stream_url, poster_image_url,
                   resolution, source, source_website, custom_headers, failover_group, status,
                   failure_count, last_checked_at, last_pushed_at, choicely_id, is_active,
                   bitrate_kbps, quality_tier, variants, response_ms, priority, geo_country,
-                  created_at, updated_at, quarantine_reason, first_failed_at, quarantined_at, quality_reason
+                  created_at, updated_at,
+                  ${colOrNull("quarantine_reason")}, ${colOrNull("first_failed_at")},
+                  ${colOrNull("quarantined_at")}, ${colOrNull("quality_reason")}
            FROM autonomous_streams NOT INDEXED WHERE rowid = ?`
         );
         const insertStream = targetDb.prepare(
@@ -691,25 +747,20 @@ export function recoverCorruptedDatabase(): DatabaseSync {
   }
 
   let corruptBackupPath: string | null = null;
-  for (const suffix of ["-wal", "-shm", "-journal"]) {
-    const sidecar = `${dbPath}${suffix}`;
-    if (fs.existsSync(sidecar)) {
-      try {
-        fs.unlinkSync(sidecar);
-      } catch {}
-    }
-  }
 
-  // First check if removing stale WAL/SHM sidecars left the main database file healthy or REINDEX-repairable
+  // Step 1: Try opening WITH WAL intact first so committed WAL frames are checkpointed rather than lost
   if (fs.existsSync(dbPath)) {
     let probe: DatabaseSync | null = null;
     try {
       probe = new DatabaseSync(dbPath);
-      const ok = checkIntegrityOk(probe, true) || tryReindexRepair(probe);
+      try {
+        probe.exec("PRAGMA busy_timeout = 15000;");
+      } catch {}
+      const ok = tryReindexRepair(probe) || checkIntegrityOk(probe, true);
       probe.close();
       probe = null;
       if (ok) {
-        console.warn("[DB Self-Heal] Main database file verified healthy after clearing stale WAL/SHM sidecars (zero rollback).");
+        console.warn("[DB Self-Heal] Database repaired in-place via WAL checkpoint + REINDEX (zero data loss).");
         sqliteDbInstance = openAndInitDb(dbPath);
         lastDbRecoveryAtMs = Date.now();
         return sqliteDbInstance;
@@ -720,6 +771,41 @@ export function recoverCorruptedDatabase(): DatabaseSync {
       } catch {}
     }
 
+    // Step 2: Clear only stale lock/journal sidecars (preserve -wal first) and re-check
+    for (const suffix of ["-shm", "-journal"]) {
+      const sidecar = `${dbPath}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        try {
+          fs.unlinkSync(sidecar);
+        } catch {}
+      }
+    }
+    try {
+      probe = new DatabaseSync(dbPath);
+      const ok = checkIntegrityOk(probe, true) || tryReindexRepair(probe);
+      probe.close();
+      probe = null;
+      if (ok) {
+        console.warn("[DB Self-Heal] Main database file verified healthy after clearing stale SHM/journal sidecars (zero rollback).");
+        sqliteDbInstance = openAndInitDb(dbPath);
+        lastDbRecoveryAtMs = Date.now();
+        return sqliteDbInstance;
+      }
+    } catch {
+      try {
+        probe?.close();
+      } catch {}
+    }
+
+    // Step 3: Preserve corrupt file (and remove orphaned -wal) before backup restore + row-by-row salvage
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const sidecar = `${dbPath}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        try {
+          fs.unlinkSync(sidecar);
+        } catch {}
+      }
+    }
     corruptBackupPath = path.join(dataDir, `streams-corrupt-${Date.now()}.db`);
     fs.renameSync(dbPath, corruptBackupPath);
   }
@@ -851,6 +937,35 @@ export function listDatabaseBackups(): Array<{ file: string; sizeBytes: number; 
     });
 }
 
+function atomicWriteJson(filePath: string, data: unknown): void {
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data), "utf-8");
+  fs.renameSync(tmpPath, filePath);
+}
+
+function atomicWriteGzipJson(filePath: string, data: unknown): void {
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  const gz = zlib.gzipSync(Buffer.from(JSON.stringify(data), "utf-8"), { level: 9 });
+  fs.writeFileSync(tmpPath, gz);
+  fs.renameSync(tmpPath, filePath);
+}
+
+function readBackupJsonArray(filePath: string): any[] {
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const buf = fs.readFileSync(filePath);
+    const raw = filePath.endsWith(".gz") ? zlib.gunzipSync(buf).toString("utf-8") : buf.toString("utf-8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function readJsonArrayLength(filePath: string): number {
+  return readBackupJsonArray(filePath).length;
+}
+
 export function backupDatabase(opts: { keep?: number } = {}): { ok: boolean; file?: string; pruned: number; error?: string } {
   const keep = Math.max(1, opts.keep ?? 5);
   try {
@@ -860,8 +975,13 @@ export function backupDatabase(opts: { keep?: number } = {}): { ok: boolean; fil
       fs.mkdirSync(backupDir, { recursive: true });
     }
 
+    try {
+      db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+    } catch {}
+
     const currentCountRow = db.prepare("SELECT count(*) as c FROM autonomous_streams").get() as { c?: number } | undefined;
     const currentStreamCount = Number(currentCountRow?.c || 0);
+    const cleanPath = path.join(backupDir, "clean-backup.db");
 
     // Protect full backups from being pruned if the live DB ever experiences a sharp drop
     const existingFiles = fs
@@ -877,7 +997,6 @@ export function backupDatabase(opts: { keep?: number } = {}): { ok: boolean; fil
       }
     }
     if (largestExisting && largestExisting.count >= 500 && currentStreamCount < largestExisting.count * 0.5) {
-      const cleanPath = path.join(backupDir, "clean-backup.db");
       const cleanCount = fs.existsSync(cleanPath) ? getBackupStreamCount(cleanPath) : 0;
       if (largestExisting.count > cleanCount) {
         fs.copyFileSync(path.join(backupDir, largestExisting.file), cleanPath);
@@ -901,6 +1020,70 @@ export function backupDatabase(opts: { keep?: number } = {}): { ok: boolean; fil
     // Atomic snapshot safe under WAL concurrency
     db.prepare("VACUUM INTO ?").run(targetPath);
 
+    // Maintain a non-empty clean-backup.db whenever live catalog grows cleanly
+    if (currentStreamCount >= 100) {
+      const existingCleanCount = fs.existsSync(cleanPath) ? getBackupStreamCount(cleanPath) : 0;
+      if (currentStreamCount >= existingCleanCount * 0.9) {
+        try {
+          fs.copyFileSync(targetPath, `${cleanPath}.tmp`);
+          fs.renameSync(`${cleanPath}.tmp`, cleanPath);
+        } catch {}
+      }
+    }
+
+    // Shrink-proof compressed JSON mirror export (<2-3MB gzipped; survives container/git snapshot restores)
+    try {
+      const gzPath = path.join(backupDir, "streams_backup.json.gz");
+      const cleanGzPath = path.join(backupDir, "streams_backup.clean.json.gz");
+      const legacyJsonPath = path.join(backupDir, "autonomous_streams.json");
+      const existingGzLen = readJsonArrayLength(gzPath);
+      if (existingGzLen >= 100 && currentStreamCount < existingGzLen * 0.5) {
+        const cleanGzLen = readJsonArrayLength(cleanGzPath);
+        if (existingGzLen > cleanGzLen) {
+          fs.copyFileSync(gzPath, cleanGzPath);
+        }
+      } else if (currentStreamCount > 0) {
+        const allStreams = db
+          .prepare(
+            `SELECT id, title, normalized_title, type, category, stream_url, poster_image_url,
+                    resolution, source, source_website, custom_headers, failover_group, status,
+                    failure_count, last_checked_at, last_pushed_at, choicely_id, is_active,
+                    bitrate_kbps, quality_tier, variants, response_ms, priority, geo_country,
+                    release_year, broadcaster, season_number, episode_number, created_at, updated_at
+             FROM autonomous_streams`
+          )
+          .all();
+        atomicWriteGzipJson(gzPath, allStreams);
+        if (currentStreamCount >= 100 && currentStreamCount >= readJsonArrayLength(cleanGzPath) * 0.9) {
+          try {
+            fs.copyFileSync(gzPath, `${cleanGzPath}.tmp`);
+            fs.renameSync(`${cleanGzPath}.tmp`, cleanGzPath);
+          } catch {}
+        }
+        if (fs.existsSync(legacyJsonPath)) {
+          try {
+            fs.unlinkSync(legacyJsonPath);
+          } catch {}
+        }
+      }
+      atomicWriteJson(
+        path.join(backupDir, "discovery_queries.json"),
+        db.prepare("SELECT * FROM discovery_queries").all()
+      );
+      atomicWriteJson(
+        path.join(backupDir, "pool_sites.json"),
+        db.prepare("SELECT * FROM pool_sites").all()
+      );
+      atomicWriteJson(
+        path.join(backupDir, "engine_settings.json"),
+        db.prepare("SELECT * FROM engine_settings").all()
+      );
+      atomicWriteJson(
+        path.join(backupDir, "crawl_jobs.json"),
+        db.prepare("SELECT * FROM crawl_jobs ORDER BY created_at DESC LIMIT 5000").all()
+      );
+    } catch {}
+
     let pruned = 0;
     const files = fs
       .readdirSync(backupDir)
@@ -911,7 +1094,6 @@ export function backupDatabase(opts: { keep?: number } = {}): { ok: boolean; fil
       const oldFull = path.join(backupDir, oldFile);
       const oldCount = getBackupStreamCount(oldFull);
       if (oldCount >= 500 && currentStreamCount < oldCount * 0.5) {
-        const cleanPath = path.join(backupDir, "clean-backup.db");
         const cleanCount = fs.existsSync(cleanPath) ? getBackupStreamCount(cleanPath) : 0;
         if (oldCount > cleanCount) {
           try {
@@ -1212,8 +1394,28 @@ function initSchema(db: DatabaseSync) {
     db.exec("ALTER TABLE autonomous_streams ADD COLUMN episode_number INTEGER;");
   } catch {}
   try {
+    db.exec("ALTER TABLE autonomous_streams ADD COLUMN audio_lang TEXT;");
+  } catch {}
+  try {
+    db.exec("ALTER TABLE autonomous_streams ADD COLUMN platform_brand TEXT;");
+  } catch {}
+  try {
+    db.exec("ALTER TABLE autonomous_streams ADD COLUMN origin_scope TEXT;");
+  } catch {}
+  try {
+    db.exec("ALTER TABLE autonomous_streams ADD COLUMN media_kind TEXT;");
+  } catch {}
+  try {
+    db.exec("ALTER TABLE autonomous_streams ADD COLUMN iptv_group TEXT;");
+  } catch {}
+  try {
     db.exec("CREATE INDEX IF NOT EXISTS idx_streams_year ON autonomous_streams(release_year DESC);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_streams_broadcaster ON autonomous_streams(broadcaster);");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_streams_audio_lang ON autonomous_streams(audio_lang);");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_streams_platform_brand ON autonomous_streams(platform_brand);");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_streams_origin_scope ON autonomous_streams(origin_scope);");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_streams_media_kind ON autonomous_streams(media_kind);");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_streams_iptv_group ON autonomous_streams(iptv_group);");
   } catch {}
 
   // 1.5: Deduplicate active crawl_jobs (queued/running) and enforce partial unique index
@@ -1290,49 +1492,76 @@ export function seedHdFilmCehennemi(dbInstance?: DatabaseSync) {
   const validMovies = HDFILMCEHENNEMI_MOVIES.filter(
     (m) => !isBlockedMediaDomainOrUrl(m.stream_url, m.source, m.category, m.id) && (m.status || "active") === "active"
   );
-  if (validMovies.length === 0) return;
-  try {
-    const insert = db.prepare(`
-      INSERT OR REPLACE INTO autonomous_streams (
-        id, title, normalized_title, type, category, stream_url, poster_image_url,
-        resolution, source, source_website, custom_headers, failover_group, status,
-        quarantine_reason, failure_count, last_checked_at, is_active, quality_tier, priority, geo_country,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+  if (validMovies.length > 0) {
+    try {
+      const insert = db.prepare(`
+        INSERT OR REPLACE INTO autonomous_streams (
+          id, title, normalized_title, type, category, stream_url, poster_image_url,
+          resolution, source, source_website, custom_headers, failover_group, status,
+          quarantine_reason, failure_count, last_checked_at, is_active, quality_tier, priority, geo_country,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
 
-    withTransaction(db, () => {
+      withTransaction(db, () => {
+        const now = new Date().toISOString();
+        for (const m of validMovies) {
+          insert.run(
+            m.id,
+            m.title,
+            m.title.toLowerCase().replace(/[^a-z0-9]/g, ""),
+            "movie",
+            m.category,
+            m.stream_url,
+            m.poster_image_url,
+            m.resolution,
+            m.source,
+            m.source_website,
+            "{}",
+            m.title.toLowerCase().replace(/[^a-z0-9]/g, ""),
+            m.status || "active",
+            m.quarantine_reason || null,
+            0,
+            now,
+            1,
+            m.quality_tier,
+            m.priority,
+            m.geo_country || "TR",
+            now,
+            now
+          );
+        }
+      });
+      console.log(`[DB] Loaded/updated ${validMovies.length} valid VOD movies.`);
+    } catch (err) {
+      console.error("[DB] Error loading VOD movies:", err);
+    }
+  }
+
+  // Ensure HDFilmCehennemi film portal seeds are queued in crawl_jobs if no active HD Film Cehennemi streams exist yet
+  try {
+    const activeHdf = Number(
+      (
+        db
+          .prepare(
+            `SELECT count(*) as c FROM autonomous_streams WHERE status = 'active' AND type = 'movie' AND source = 'HD Film Cehennemi'`
+          )
+          .get() as { c: number } | undefined
+      )?.c || 0
+    );
+    if (activeHdf === 0 && HDFILMCEHENNEMI_PORTAL_SEEDS.length > 0) {
       const now = new Date().toISOString();
-      for (const m of validMovies) {
-        insert.run(
-          m.id,
-          m.title,
-          m.title.toLowerCase().replace(/[^a-z0-9]/g, ""),
-          "movie",
-          m.category,
-          m.stream_url,
-          m.poster_image_url,
-          m.resolution,
-          m.source,
-          m.source_website,
-          "{}",
-          m.title.toLowerCase().replace(/[^a-z0-9]/g, ""),
-          m.status || "active",
-          m.quarantine_reason || null,
-          0,
-          now,
-          1,
-          m.quality_tier,
-          m.priority,
-          m.geo_country || "TR",
-          now,
-          now
-        );
+      const seedStmt = db.prepare(`
+        INSERT OR IGNORE INTO crawl_jobs (id, url, referer, depth, status, attempts, created_at)
+        VALUES (?, ?, 'https://www.hdfilmcehennemi.land/', 0, 'queued', 0, ?)
+      `);
+      for (const seedUrl of HDFILMCEHENNEMI_PORTAL_SEEDS) {
+        const jobId = `hdf_seed_${crypto.createHash("sha256").update(seedUrl).digest("hex").slice(0, 12)}`;
+        seedStmt.run(jobId, seedUrl, now);
       }
-    });
-    console.log(`[DB] Loaded/updated ${validMovies.length} valid VOD movies.`);
-  } catch (err) {
-    console.error("[DB] Error loading VOD movies:", err);
+    }
+  } catch {
+    // Ignore if crawl_jobs does not exist in isolated test DBs
   }
 }
 
@@ -1402,23 +1631,54 @@ function seedIfEmpty(db: DatabaseSync) {
     db.prepare("INSERT OR REPLACE INTO user_roles (user_id, role, created_at) VALUES ('admin_local_user', 'admin', ?)").run(new Date().toISOString());
   }
 
-  // Check streams count
+  // Check streams count — automatically recover from clean-backup.db or JSON mirror if live DB started empty/tiny
   const streamCount = (db.prepare("SELECT count(*) as c FROM autonomous_streams").get() as { c: number }).c;
-  if (streamCount === 0) {
-    const backupPath = path.resolve(process.cwd(), "data/backup/autonomous_streams.json");
-    if (fs.existsSync(backupPath)) {
+  const backupDir = getBackupDir();
+  if (streamCount < 200) {
+    const cleanDbCandidate = findLatestValidBackup(backupDir);
+    if (cleanDbCandidate && getBackupStreamCount(cleanDbCandidate) >= 200) {
       try {
-        console.log("[DB] Seeding autonomous_streams from backup...");
-        const raw = fs.readFileSync(backupPath, "utf-8");
-        const items = JSON.parse(raw);
+        const salvaged = salvageDatabaseFromFile(cleanDbCandidate, db);
+        if (salvaged.streamsRecovered > 0) {
+          console.log(`[DB Auto-Restore] Restored ${salvaged.streamsRecovered} streams & ${salvaged.jobsRecovered} jobs from ${path.basename(cleanDbCandidate)}.`);
+        }
+      } catch (err) {
+        console.warn("[DB Auto-Restore] Backup DB salvage error:", err);
+      }
+    }
+  }
+
+  const streamCountAfterDb = (db.prepare("SELECT count(*) as c FROM autonomous_streams").get() as { c: number }).c;
+  if (streamCountAfterDb === 0 || streamCountAfterDb < 200) {
+    const jsonCandidates = [
+      path.join(backupDir, "streams_backup.clean.json.gz"),
+      path.join(backupDir, "streams_backup.json.gz"),
+      path.join(backupDir, "autonomous_streams.clean.json"),
+      path.join(backupDir, "autonomous_streams.json"),
+    ];
+    let bestItems: any[] = [];
+    let bestName = "";
+    for (const candPath of jsonCandidates) {
+      const arr = readBackupJsonArray(candPath);
+      if (arr.length > bestItems.length) {
+        bestItems = arr;
+        bestName = path.basename(candPath);
+      }
+    }
+    if (bestItems.length > streamCountAfterDb) {
+      try {
+        const items = bestItems;
+        if (Array.isArray(items) && items.length > streamCountAfterDb) {
+        console.log(`[DB] Seeding autonomous_streams from backup (${bestName}: ${items.length} items)...`);
         const insert = db.prepare(`
-          INSERT OR REPLACE INTO autonomous_streams (
+          INSERT OR IGNORE INTO autonomous_streams (
             id, title, normalized_title, type, category, stream_url, poster_image_url,
             resolution, source, source_website, custom_headers, failover_group, status,
             failure_count, last_checked_at, last_pushed_at, choicely_id, is_active,
             bitrate_kbps, quality_tier, variants, response_ms, priority, geo_country,
+            release_year, broadcaster, season_number, episode_number,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
         withTransaction(db, () => {
@@ -1492,12 +1752,17 @@ function seedIfEmpty(db: DatabaseSync) {
               s.response_ms || null,
               priority,
               geo_country,
+              s.release_year ?? null,
+              s.broadcaster || null,
+              s.season_number ?? null,
+              s.episode_number ?? null,
               s.created_at || new Date().toISOString(),
               s.updated_at || new Date().toISOString()
             );
           }
         });
         console.log(`[DB] Successfully seeded ${items.length} autonomous streams.`);
+        }
       } catch (err) {
         console.error("[DB] Error seeding autonomous_streams:", err);
       }
@@ -1624,28 +1889,336 @@ function seedIfEmpty(db: DatabaseSync) {
             )
           )
       `).run(nowIso);
-      // Backfill release_year, broadcaster, season_number, episode_number for existing VOD rows
+      // Isolate news broadcasts/programs (e.g. ATV Hafta Sonu, Kanal D Ana Haber, Kahvaltı Haberleri) into type='news'
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET type = 'news',
+            category = 'Haber Programları',
+            updated_at = ?
+        WHERE type IN ('movie', 'series')
+          AND (
+            lower(title) LIKE '%ana haber%'
+            OR lower(title) LIKE '%hafta sonu%'
+            OR lower(title) LIKE '%kahvaltı haber%'
+            OR lower(title) LIKE '%kahvalti haber%'
+            OR lower(title) LIKE '%haber bülteni%'
+            OR lower(title) LIKE '%gün ortası%'
+            OR lower(coalesce(source_website, '')) LIKE '%ana-haber%'
+            OR lower(coalesce(source_website, '')) LIKE '%hafta-sonu%'
+            OR lower(coalesce(source_website, '')) LIKE '%kahvalti-haber%'
+          )
+      `).run(nowIso);
+
+      // Normalize all Yeşilçam movies (including yesilcamtv.com.tr captures stored as live_tv/Diğer)
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET type = 'movie',
+            category = 'Yeşilçam',
+            geo_country = 'TR',
+            audio_lang = 'yerli',
+            title = trim(replace(replace(title, ' YESILCAM TV', ''), ' YEŞİLÇAM TV', '')),
+            updated_at = ?
+        WHERE (
+            lower(coalesce(source_website, '')) LIKE '%yesilcam%'
+            OR lower(coalesce(source, '')) LIKE '%yesilcam%'
+            OR lower(coalesce(source, '')) LIKE '%yeşilçam%'
+            OR lower(coalesce(category, '')) LIKE '%yeşilçam%'
+            OR lower(coalesce(category, '')) LIKE '%yesilcam%'
+            OR lower(title) LIKE '%yesilcam tv%'
+          )
+          AND status != 'quarantined'
+      `).run(nowIso);
+
+      // Quarantine non-media search/sample/clip pages mistakenly admitted as streams
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET status = 'quarantined',
+            quarantine_reason = 'Eğitim / Arama / Test akışı veya kısa özel klip — medya kataloğundan çıkarıldı',
+            is_active = 0,
+            updated_at = ?
+        WHERE status != 'quarantined'
+          AND (
+            lower(coalesce(source, '')) IN ('gist.github.com', 'gs.yandex.com.tr', 'electronics.alibaba.com', 'developerinsider.co')
+            OR lower(title) LIKE '%how to download%'
+            OR lower(title) LIKE '%yandex video%'
+            OR lower(stream_url) LIKE '%sample.vodobox.net%'
+            OR lower(stream_url) LIKE '%videocdn.alibaba.com%'
+            OR lower(coalesce(source_website, '')) LIKE '%ozelvideo/izle%'
+          )
+      `).run(nowIso);
+
+      // Normalize TrDiziIzle & Turkish national series rows so they stay in Yerli Diziler, not Yabancı Diziler
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET audio_lang = 'yerli',
+            geo_country = 'TR',
+            platform_brand = COALESCE(platform_brand, 'Ulusal TV'),
+            updated_at = ?
+        WHERE type IN ('series', 'movie')
+          AND (
+            lower(coalesce(source, '')) LIKE '%trdizi%'
+            OR lower(coalesce(source_website, '')) LIKE '%trdizi%'
+            OR lower(coalesce(source_website, '')) LIKE '%recep-ivedik%'
+            OR lower(title) LIKE '%teşkilat%'
+            OR title LIKE '%Teşkilat%'
+            OR lower(title) LIKE '%masterchef%'
+            OR lower(title) LIKE '%recep ivedik%'
+            OR title LIKE '%Recep İvedik%'
+            OR lower(title) LIKE '%sevdan bir ateş%'
+          )
+      `).run(nowIso);
+
+      // Quarantine bare channel homepages or "Home" listing pages mistakenly ingested as VOD items
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET status = 'quarantined',
+            quarantine_reason = 'Kanal ana sayfası / liste sayfası — tekil içerik değil',
+            is_active = 0,
+            updated_at = ?
+        WHERE status != 'quarantined'
+          AND type IN ('movie', 'series', 'program')
+          AND (
+            lower(trim(title)) IN ('home', 'ana sayfa', 'anasayfa', 'diziler', 'programlar', 'filmler')
+            OR (
+              lower(trim(title)) IN ('tv8 hd', 'atv hd', 'kanal d hd', 'show tv hd', 'star tv hd', 'trt 1 hd', 'now tv hd')
+              AND (
+                coalesce(source_website, '') = ''
+                OR lower(rtrim(source_website, '/')) LIKE '%/diziler'
+                OR lower(rtrim(source_website, '/')) LIKE '%/programlar'
+                OR lower(rtrim(source_website, '/')) LIKE '%/dizi'
+              )
+            )
+          )
+      `).run(nowIso);
+
+      // Isolate ALL TV & Comedy programs (Güldür Güldür, Çok Güzel Hareketler, Konuşanlar, Survivor, MasterChef,
+      // Var Mısın Yok Musun, Kim Milyoner Olmak İster, Müge Anlı, Esra Erol, Nihat Hatipoğlu, Yemekteyiz, etc.)
+      // strictly into type = 'program' and clean boilerplate channel H1 titles from URL slugs.
+      const programCandidateRows = db
+        .prepare(
+          `SELECT id, title, type, category, stream_url, source, source_website, broadcaster, platform_brand, season_number, episode_number, geo_country
+           FROM autonomous_streams
+           WHERE status != 'quarantined'
+             AND type IN ('movie', 'series', 'program')
+             AND NOT (${PURE_NEWS_SQL_CONDITION.replace(/status = 'active'\s+AND/i, "")})`
+        )
+        .all() as Array<{
+        id: string;
+        title: string;
+        type: string;
+        category?: string | null;
+        stream_url: string;
+        source?: string | null;
+        source_website?: string | null;
+        broadcaster?: string | null;
+        platform_brand?: string | null;
+        season_number?: number | null;
+        episode_number?: number | null;
+        geo_country?: string | null;
+      }>;
+
+      const upProgramStmt = db.prepare(
+        `UPDATE autonomous_streams
+         SET type = 'program',
+             category = ?,
+             title = ?,
+             normalized_title = ?,
+             audio_lang = 'yerli',
+             geo_country = 'TR',
+             origin_scope = 'yerli',
+             media_kind = 'program',
+             iptv_group = ?,
+             updated_at = ?
+         WHERE id = ?`
+      );
+      const upCleanTitleStmt = db.prepare(
+        `UPDATE autonomous_streams
+         SET title = ?,
+             normalized_title = ?,
+             updated_at = ?
+         WHERE id = ?`
+      );
+
+      // Reclaim known TV drama series accidentally tagged as 'program' by legacy TV8 rules
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET type = 'series',
+            category = 'Yerli Dizi',
+            updated_at = ?
+        WHERE type = 'program'
+          AND (
+            lower(title) LIKE '%kirmizi oda%'
+            OR lower(title) LIKE '%kırmızı oda%'
+            OR lower(title) LIKE '%dogdugun ev%'
+            OR lower(title) LIKE '%doğduğun ev%'
+          )
+      `).run(nowIso);
+
+      for (const row of programCandidateRows) {
+        const cleanedTitle = deriveTitleFromSlugUrl(row.source_website, row.title);
+        const isProg = isTvOrComedyProgram({
+          title: row.title,
+          type: row.type,
+          category: row.category,
+          stream_url: row.stream_url,
+          source: row.source,
+          source_website: row.source_website,
+        });
+        if (isProg) {
+          const progCat = detectTvProgramCategory({
+            title: cleanedTitle,
+            category: row.category,
+            stream_url: row.stream_url,
+            source: row.source,
+            source_website: row.source_website,
+          });
+          upProgramStmt.run(
+            progCat,
+            cleanedTitle,
+            cleanedTitle.toLowerCase().replace(/[^a-z0-9ğüşıöç]/gi, ""),
+            progCat,
+            nowIso,
+            row.id
+          );
+        } else if (cleanedTitle && cleanedTitle !== row.title && !cleanedTitle.includes("Bilinmeyen")) {
+          upCleanTitleStmt.run(
+            cleanedTitle,
+            cleanedTitle.toLowerCase().replace(/[^a-z0-9ğüşıöç]/gi, ""),
+            nowIso,
+            row.id
+          );
+        }
+      }
+
+      // Clear broken/dead/placeholder posters on VOD & program rows so poster-resolver can fetch genuine artwork
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET poster_image_url = NULL,
+            updated_at = ?
+        WHERE type IN ('movie', 'series', 'program')
+          AND poster_image_url IS NOT NULL
+          AND (
+            lower(poster_image_url) LIKE '%upload.wikimedia.org%kanal_d%'
+            OR lower(poster_image_url) LIKE '%.svg%'
+            OR lower(poster_image_url) LIKE '%image.kanald.com.tr%'
+            OR lower(poster_image_url) LIKE '%images.unsplash.com%'
+            OR trim(poster_image_url) = ''
+          )
+      `).run(nowIso);
+
+      // Clean foreign vs Turkish cinema category tags on HD Film Cehennemi / FilmMakinesi / InFilmizle rows
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET category = 'Türk Sineması',
+            audio_lang = 'yerli',
+            geo_country = 'TR',
+            updated_at = ?
+        WHERE type = 'movie'
+          AND (
+            lower(title) LIKE '%atatürk 1881%'
+            OR lower(title) LIKE '%müjdemi isterim%'
+            OR lower(title) LIKE '%prestij meselesi%'
+            OR lower(title) LIKE '%alice müzikali%'
+            OR lower(title) LIKE '%cem karaca%'
+          )
+      `).run(nowIso);
+
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET category = 'Sinema (Yabancı)',
+            geo_country = 'GLOBAL',
+            audio_lang = CASE WHEN audio_lang = 'yerli' THEN 'orijinal' ELSE audio_lang END,
+            updated_at = ?
+        WHERE type = 'movie'
+          AND (
+            (
+              lower(coalesce(category, '')) LIKE '%türk sineması%'
+              AND (
+                lower(title) LIKE '%simpsons%'
+                OR lower(title) LIKE '%star wars%'
+                OR lower(title) LIKE '%mandalorian%'
+                OR lower(title) LIKE '%backrooms%'
+                OR lower(title) LIKE '%28 yıl sonra%'
+                OR title LIKE '%28 Yıl Sonra%'
+                OR lower(title) LIKE '%kemik tapınağı%'
+                OR lower(title) LIKE '%harry potter%'
+                OR lower(title) LIKE '%spider-man%'
+                OR lower(title) LIKE '%john wick%'
+                OR lower(coalesce(audio_lang, '')) IN ('dublaj', 'altyazili')
+              )
+            )
+            OR (
+              lower(coalesce(source, '')) LIKE '%film cehennemi%'
+              AND lower(coalesce(category, '')) NOT LIKE '%türk sineması%'
+              AND lower(coalesce(category, '')) NOT LIKE '%yeşilçam%'
+              AND lower(title) NOT LIKE '%atatürk%'
+              AND lower(title) NOT LIKE '%müjdemi isterim%'
+              AND lower(title) NOT LIKE '%prestij meselesi%'
+              AND lower(title) NOT LIKE '%alice müzikali%'
+              AND lower(title) NOT LIKE '%cem karaca%'
+              AND lower(coalesce(category, '')) = 'sinema'
+            )
+          )
+      `).run(nowIso);
+
+      // Backfill release_year, broadcaster, season_number, episode_number, audio_lang, platform_brand,
+      // origin_scope, media_kind, and iptv_group across all catalog entries
       const missingMetaRows = db.prepare(
-        `SELECT id, title, stream_url, category, source, source_website
+        `SELECT id, title, type, stream_url, category, source, source_website, variants, geo_country, audio_lang, platform_brand
          FROM autonomous_streams
-         WHERE type IN ('movie', 'series')
-           AND (release_year IS NULL OR broadcaster IS NULL OR (type = 'series' AND episode_number IS NULL))
-         LIMIT 500`
-      ).all() as Array<{ id: string; title: string; stream_url: string; category?: string; source?: string; source_website?: string }>;
+         WHERE release_year IS NULL
+            OR broadcaster IS NULL
+            OR audio_lang IS NULL
+            OR origin_scope IS NULL
+            OR media_kind IS NULL
+            OR iptv_group IS NULL
+            OR (type IN ('series', 'program') AND (episode_number IS NULL OR platform_brand IS NULL))
+         ORDER BY
+           CASE WHEN type IN ('movie', 'series', 'program', 'news') THEN 0 ELSE 1 END,
+           CASE WHEN status = 'active' THEN 0 ELSE 1 END,
+           updated_at DESC
+         LIMIT 6000`
+      ).all() as Array<{
+        id: string;
+        title: string;
+        type: string;
+        stream_url: string;
+        category?: string;
+        source?: string;
+        source_website?: string;
+        variants?: string;
+        geo_country?: string;
+        audio_lang?: string;
+        platform_brand?: string;
+      }>;
       if (missingMetaRows.length > 0) {
         const upMeta = db.prepare(
           `UPDATE autonomous_streams
            SET release_year = COALESCE(release_year, ?),
                broadcaster = COALESCE(broadcaster, ?),
                season_number = COALESCE(season_number, ?),
-               episode_number = COALESCE(episode_number, ?)
+               episode_number = COALESCE(episode_number, ?),
+               audio_lang = COALESCE(audio_lang, ?),
+               platform_brand = COALESCE(platform_brand, ?),
+               origin_scope = COALESCE(origin_scope, ?),
+               media_kind = COALESCE(media_kind, ?),
+               iptv_group = COALESCE(iptv_group, ?)
            WHERE id = ?`
         );
         for (const r of missingMetaRows) {
-          const meta = extractVodMetadata(r.title, r.stream_url, r.category, r.source, r.source_website);
-          if (meta.releaseYear || meta.broadcaster || meta.seasonNumber || meta.episodeNumber) {
-            upMeta.run(meta.releaseYear, meta.broadcaster, meta.seasonNumber, meta.episodeNumber, r.id);
-          }
+          const meta = extractVodMetadata(r.title, r.stream_url, r.category, r.source, r.source_website, r.variants, r.type, r.geo_country);
+          upMeta.run(
+            meta.releaseYear,
+            meta.broadcaster,
+            meta.seasonNumber,
+            meta.episodeNumber,
+            meta.audioLang,
+            meta.platformBrand,
+            meta.originScope,
+            meta.mediaKind,
+            meta.iptvGroup,
+            r.id
+          );
         }
       }
     });
@@ -1736,6 +2309,69 @@ function seedIfEmpty(db: DatabaseSync) {
   } catch (err) {
     console.error("[DB] Error seeding default EPG source:", err);
   }
+  // One-time requeue for FilmMakinesi (pilavyerplay.top) + Turkcell TV+ + D-Smart Go after player extractor fixes
+  try {
+    const rqDone = db.prepare("SELECT value FROM engine_settings WHERE key = 'pilavyerplay_requeue_v2'").get();
+    if (!rqDone) {
+      db.prepare(`
+        UPDATE OR IGNORE crawl_jobs
+        SET status = 'queued', attempts = 0, error = NULL, error_kind = NULL, next_retry_at = NULL
+        WHERE status IN ('failed', 'skipped', 'dead', 'done')
+          AND (
+            lower(url) LIKE '%filmakinesi.%'
+            OR lower(url) LIKE '%filmmakinesi.%'
+            OR lower(url) LIKE '%tvplus.com.tr%'
+            OR lower(url) LIKE '%dsmartgo.com%'
+            OR lower(url) LIKE '%infilmizle.%'
+          )
+      `).run();
+      db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('pilavyerplay_requeue_v2', '1', ?)").run(
+        new Date().toISOString()
+      );
+    }
+  } catch (err) {
+    console.error("[DB] Error running pilavyerplay_requeue_v2:", err);
+  }
+
+  // One-time cleanup for legacy generic titles ('Program İzle – ...', non-live 'Home' / 'TV8 HD', trailing ' Son', or HTTP URL titles)
+  try {
+    const titleDone = db.prepare("SELECT value FROM engine_settings WHERE key = 'title_cleanup_v2'").get();
+    if (!titleDone) {
+      const candidates = db.prepare(`
+        SELECT id, title, type, source_website, stream_url
+        FROM autonomous_streams
+        WHERE title LIKE 'Program İzle%'
+           OR title LIKE 'http%'
+           OR title LIKE '% Son'
+           OR (type != 'live_tv' AND (lower(trim(title)) IN ('home', 'ana sayfa', 'tv8 hd', 'tv8')))
+      `).all() as Array<{ id: string; title: string; type: string; source_website?: string | null; stream_url: string }>;
+
+      const updateTitleStmt = db.prepare(`
+        UPDATE autonomous_streams
+        SET title = ?, normalized_title = ?
+        WHERE id = ?
+      `);
+      withTransaction(db, () => {
+        for (const r of candidates) {
+          const isHttpTitle = /^https?:\/\//i.test(r.title.trim());
+          const urlHint = r.source_website || (isHttpTitle ? r.title : r.stream_url);
+          const cleaned = deriveTitleFromSlugUrl(urlHint, isHttpTitle ? null : r.title);
+          if (cleaned && cleaned !== r.title && !/^https?:\/\//i.test(cleaned) && !/^(home|ana sayfa)$/i.test(cleaned)) {
+            updateTitleStmt.run(
+              cleaned,
+              cleaned.toLowerCase().replace(/[^a-z0-9çğıöşü]+/g, " ").trim(),
+              r.id
+            );
+          }
+        }
+      });
+      db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('title_cleanup_v2', '1', ?)").run(
+        new Date().toISOString()
+      );
+    }
+  } catch (err) {
+    console.error("[DB] Error running title_cleanup_v2:", err);
+  }
 }
 
 // ----------------------------------------------------
@@ -1747,17 +2383,24 @@ export function extractVodMetadata(
   streamUrl?: string | null,
   category?: string | null,
   source?: string | null,
-  sourceWebsite?: string | null
+  sourceWebsite?: string | null,
+  variantsOrHeaders?: string | any[] | null,
+  typeHint?: string | null,
+  geoCountryHint?: string | null
 ): {
   releaseYear: number | null;
   broadcaster: string | null;
   seasonNumber: number | null;
   episodeNumber: number | null;
+  audioLang: VodAudioLang;
+  platformBrand: string | null;
+  originScope: OriginScope;
+  mediaKind: MediaKind;
+  iptvGroup: string;
 } {
   const t = title || "";
   const combined = `${t} ${category || ""} ${source || ""} ${sourceWebsite || ""} ${streamUrl || ""}`.toLowerCase();
 
-  // Extract 4-digit year 1950..2027 (avoid 1080/720/2160/1453 unless inside parens? handle cleanly)
   let releaseYear: number | null = null;
   const parenYear = t.match(/\((19[5-9]\d|20[0-2]\d)\)/);
   if (parenYear) {
@@ -1773,25 +2416,58 @@ export function extractVodMetadata(
   else if (/kanal\s*d|kanald|duhnet\.tv/i.test(combined)) broadcaster = "Kanal D";
   else if (/star\s*tv|startv/i.test(combined)) broadcaster = "Star TV";
   else if (/now\s*tv|nowtv|\bnow\b|foxtv|fox\s*tv/i.test(combined)) broadcaster = "NOW";
+  else if (/tv8|acunn/i.test(combined)) broadcaster = "TV8";
   else if (/\btrt\b|trt1|trtizle|medya\.trt/i.test(combined)) broadcaster = "TRT 1";
   else if (/puhutv/i.test(combined)) broadcaster = "PuhuTV";
+  else if (/tv\s*\+|tvplus|turkcell/i.test(combined)) broadcaster = "Turkcell TV+";
+  else if (/todtv|digiturk|bein/i.test(combined)) broadcaster = "TOD / beIN";
+  else if (/d-smart|dsmart/i.test(combined)) broadcaster = "D-Smart Go";
+  else if (/tabii/i.test(combined)) broadcaster = "Tabii";
   else if (/ddizi/i.test(combined)) broadcaster = "DDizi";
+  else if (/trdiziizle/i.test(combined)) broadcaster = "TrDiziİzle";
+  else if (/filmmakinesi|filmakinesi/i.test(combined)) broadcaster = "FilmMakinesi";
   else if (/dizipal/i.test(combined)) broadcaster = "DiziPal";
 
   let seasonNumber: number | null = null;
   let episodeNumber: number | null = null;
-  const seMatch = `${t} ${streamUrl || ""}`.match(/\bS(\d{1,2})\s*E(\d{1,3})\b/i);
+  const seMatch = `${t} ${streamUrl || ""} ${sourceWebsite || ""}`.match(/\bS(\d{1,2})\s*E(\d{1,3})\b/i);
   if (seMatch) {
     seasonNumber = parseInt(seMatch[1], 10);
     episodeNumber = parseInt(seMatch[2], 10);
   } else {
-    const trSeason = t.match(/(\d{1,2})\.?\s*sezon/i);
-    if (trSeason) seasonNumber = parseInt(trSeason[1], 10);
-    const trEp = `${t} ${sourceWebsite || ""}`.match(/(\d{1,3})\.?\s*b[oö]l[uü]m|bolum[-_]?(\d{1,3})/i);
+    const trSeason = `${t} ${sourceWebsite || ""}`.match(/(\d{1,2})\.?\s*sezon|sezon[-_=](\d{1,2})|activeSeasonNumber=(\d{1,2})/i);
+    if (trSeason) seasonNumber = parseInt(trSeason[1] || trSeason[2] || trSeason[3], 10);
+    const trEp = `${t} ${sourceWebsite || ""}`.match(/(\d{1,4})\.?\s*b[oö]l[uü]m|bolum[-_]?(\d{1,4})/i);
     if (trEp) episodeNumber = parseInt(trEp[1] || trEp[2], 10);
   }
 
-  return { releaseYear, broadcaster, seasonNumber, episodeNumber };
+  const audioLang = detectVodAudioLanguage(title, streamUrl, category, source, sourceWebsite, variantsOrHeaders);
+  const platformBrand = detectPlatformBrand(title, streamUrl, source, sourceWebsite, category);
+  const tax = computeIptvTaxonomy({
+    title,
+    type: typeHint || undefined,
+    category,
+    geo_country: geoCountryHint,
+    source,
+    source_website: sourceWebsite,
+    stream_url: streamUrl,
+    audio_lang: audioLang,
+    platform_brand: platformBrand,
+    broadcaster,
+    release_year: releaseYear,
+  });
+
+  return {
+    releaseYear,
+    broadcaster,
+    seasonNumber,
+    episodeNumber,
+    audioLang,
+    platformBrand,
+    originScope: tax.originScope,
+    mediaKind: tax.mediaKind,
+    iptvGroup: tax.iptvGroup,
+  };
 }
 
 export function cleanLegacyDiscoveryQueries(dbInstance?: DatabaseSync): { deactivated: number; inserted: number } {
@@ -1828,11 +2504,13 @@ export function cleanLegacyDiscoveryQueries(dbInstance?: DatabaseSync): { deacti
     const curatedQueries = [
       { id: "dq_ddizi_main", engine: "ddizi", query: "https://www.ddizi.tel/" },
       { id: "dq_ddizi_latest", engine: "ddizi", query: "https://www.ddizi.tel/yeni-eklenenler" },
-      { id: "dq_dizipal_main", engine: "dizipal", query: "https://dizipal1595.com/" },
-      { id: "dq_official_tr_hls", engine: "official_tr", query: "TRT, Show TV, Kanal D, ATV, Star TV, NOW TV Resmi HLS" },
-      { id: "dq_vod_archive", engine: "vod_portals", query: "Türk Sineması & Güncel Yerli Film Portalları (HDFilmCehennemi / FullHD)" },
+      { id: "dq_dizipal_main", engine: "dizipal", query: "https://dizipal1601.com/" },
+      { id: "dq_official_tr_hls", engine: "official_tr", query: "TRT 1, Show TV, Kanal D, ATV, Star TV, NOW TV, TV8 Resmi Diziler (1-Son Bölüm)" },
+      { id: "dq_vod_archive", engine: "vod_portals", query: "Türk Sineması & Yeşilçam Portalları (HDFilmCehennemi / FullHDFilmizlesene / FilmMakinesi)" },
+      { id: "dq_news_bots", engine: "news_bot", query: "TRT Haber, NTV, Habertürk, ATV Hafta Sonu, Kanal D Ana Haber Bot Taraması" },
+      { id: "dq_cosstm_platforms", engine: "cosstm", query: "D-Smart Go, Digiturk, TOD, Netflix, Turkcell TV+, BluTV, Gain Açık Ayna" },
       { id: "dq_cdn_scanner", engine: "cdn_scanner", query: "TR Canlı Yayın ve 1080P Saf M3U8 Düğüm Taraması" },
-      { id: "dq_gemini_auto", engine: "gemini_ai", query: "Türkiye Canlı TV, Dizi (1-Son Bölüm) ve Sinema Otonom Keşif" },
+      { id: "dq_gemini_auto", engine: "gemini_ai", query: "Türkiye Canlı TV, Dizi (1-Son Bölüm), Yabancı Diziler ve Sinema Otonom Keşif" },
       { id: "dq_forum_bots", engine: "forum_crawler", query: "IPTV Forumları & Bot Paylaşım Havuzu (M3U / VOD / Xtream)" },
     ];
     const ins = db.prepare("INSERT OR IGNORE INTO discovery_queries (id, engine, query, active, hit_count, created_at) VALUES (?, ?, ?, 1, 0, ?)");
@@ -2125,8 +2803,11 @@ export function getOverviewData() {
          coalesce(sum(CASE WHEN status = 'active' AND ${fhdCond} THEN 1 ELSE 0 END), 0) as fhd,
          coalesce(sum(CASE WHEN status = 'active' AND ${hdCond} THEN 1 ELSE 0 END), 0) as hd,
          coalesce(sum(CASE WHEN status = 'active' AND ${sdCond} THEN 1 ELSE 0 END), 0) as sd,
-         coalesce(sum(CASE WHEN status = 'active' AND type = 'live_tv' THEN 1 ELSE 0 END), 0) as liveTvActive
-       FROM autonomous_streams`
+          coalesce(sum(CASE WHEN ${PURE_LIVE_TV_SQL_CONDITION} THEN 1 ELSE 0 END), 0) as liveTvActive,
+          coalesce(sum(CASE WHEN ${PURE_NEWS_SQL_CONDITION} THEN 1 ELSE 0 END), 0) as newsCount,
+          coalesce(sum(CASE WHEN ${PURE_TV_PROGRAMS_SQL_CONDITION} THEN 1 ELSE 0 END), 0) as programCount,
+          coalesce(sum(CASE WHEN ${PURE_TV_PROGRAMS_SQL_CONDITION} AND (${COMEDY_TV_PROGRAM_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as comedyProgramCount
+        FROM autonomous_streams`
     )
     .get() as {
       total: number;
@@ -2138,6 +2819,9 @@ export function getOverviewData() {
       hd: number;
       sd: number;
       liveTvActive: number;
+      newsCount: number;
+      programCount: number;
+      comedyProgramCount: number;
     };
 
   const vodBreakdown = db
@@ -2148,7 +2832,12 @@ export function getOverviewData() {
          coalesce(sum(CASE WHEN type = 'series' THEN 1 ELSE 0 END), 0) as vodSeries,
          coalesce(sum(CASE WHEN ${fhdCond} THEN 1 ELSE 0 END), 0) as vodFhd,
          coalesce(sum(CASE WHEN (${YESILCAM_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodYesilcam,
-         coalesce(sum(CASE WHEN (${TURK_SINEMA_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodTurkSinema
+         coalesce(sum(CASE WHEN (${TURK_SINEMA_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodTurkSinema,
+         coalesce(sum(CASE WHEN (${FOREIGN_SERIES_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodForeignSeries,
+         coalesce(sum(CASE WHEN (${TURKISH_PLATFORM_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodYerliPlatforms,
+         coalesce(sum(CASE WHEN (${FOREIGN_PLATFORM_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodYabanciPlatforms,
+         coalesce(sum(CASE WHEN lower(coalesce(audio_lang, '')) = 'dublaj' THEN 1 ELSE 0 END), 0) as vodDublaj,
+         coalesce(sum(CASE WHEN lower(coalesce(audio_lang, '')) = 'altyazili' THEN 1 ELSE 0 END), 0) as vodAltyazili
        FROM autonomous_streams
        WHERE ${PURE_VOD_SQL_CONDITION}`
     )
@@ -2159,6 +2848,11 @@ export function getOverviewData() {
       vodFhd: number;
       vodYesilcam: number;
       vodTurkSinema: number;
+      vodForeignSeries: number;
+      vodYerliPlatforms: number;
+      vodYabanciPlatforms: number;
+      vodDublaj: number;
+      vodAltyazili: number;
     };
 
   const excludedStats = db
@@ -2175,7 +2869,7 @@ export function getOverviewData() {
       embedAudioCount: number;
     };
 
-  const { total, active, pending, quarantined, dead, fhd, hd, sd, liveTvActive } = streamCounts;
+  const { total, active, pending, quarantined, dead, fhd, hd, sd, liveTvActive, newsCount, programCount, comedyProgramCount } = streamCounts;
   const queuedJobs = (db.prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number }).c;
   const activeProxies = (db.prepare("SELECT count(*) as c FROM proxies WHERE active = 1 AND (cooldown_until IS NULL OR cooldown_until <= ?)").get(new Date().toISOString()) as { c: number }).c;
   const activeClients = (db.prepare("SELECT count(*) as c FROM api_clients WHERE active = 1").get() as { c: number }).c;
@@ -2183,6 +2877,23 @@ export function getOverviewData() {
   const deletedAuditCount = (db.prepare("SELECT count(*) as c FROM deleted_streams_log").get() as { c: number })?.c || 0;
   const scrapingSkills = getScrapingSkillsStatus();
   const activeSkillsCount = scrapingSkills.filter((s) => s.status === "active" || s.status === "ready").length;
+
+  let lastHealthCheckAt: string | null = null;
+  let lastHealthSummary: any = null;
+  try {
+    const hsRow = db.prepare("SELECT value, updated_at FROM engine_settings WHERE key = 'last_health_summary'").get() as
+      | { value?: string; updated_at?: string }
+      | undefined;
+    if (hsRow?.value) {
+      lastHealthSummary = safeJsonParse(hsRow.value);
+      lastHealthCheckAt = lastHealthSummary?.updatedAt || hsRow.updated_at || null;
+    }
+  } catch {}
+  const activeAndQuarantined = Math.max(1, (active || 0) + (quarantined || 0));
+  const computedHealthScore =
+    typeof lastHealthSummary?.healthScore === "number"
+      ? lastHealthSummary.healthScore
+      : Math.round(((active || 0) / activeAndQuarantined) * 100);
 
   const logs = db.prepare("SELECT * FROM scraper_logs ORDER BY id DESC LIMIT 50").all().map((r: any) => ({
     ...r,
@@ -2203,12 +2914,20 @@ export function getOverviewData() {
       hd,
       sd,
       liveTvActive,
+      newsCount,
+      programCount,
+      comedyProgramCount,
       vodTotal: vodBreakdown.vodTotal || 0,
       vodMovies: vodBreakdown.vodMovies || 0,
       vodSeries: vodBreakdown.vodSeries || 0,
       vodFhd: vodBreakdown.vodFhd || 0,
       vodYesilcam: vodBreakdown.vodYesilcam || 0,
       vodTurkSinema: vodBreakdown.vodTurkSinema || 0,
+      vodForeignSeries: vodBreakdown.vodForeignSeries || 0,
+      vodYerliPlatforms: vodBreakdown.vodYerliPlatforms || 0,
+      vodYabanciPlatforms: vodBreakdown.vodYabanciPlatforms || 0,
+      vodDublaj: vodBreakdown.vodDublaj || 0,
+      vodAltyazili: vodBreakdown.vodAltyazili || 0,
       excludedCount: (quarantined || 0) + (dead || 0),
       deletedAuditCount,
       breakdownNote: {
@@ -2226,6 +2945,9 @@ export function getOverviewData() {
       totalQueries,
       journalMode: getJournalMode(),
       sourceReliability: topSources,
+      healthScore: computedHealthScore,
+      lastHealthCheckAt,
+      lastHealthSummary,
     },
     logs,
     metrics,
@@ -2242,19 +2964,20 @@ export function listStreamsFiltered(opts: {
   onlyUnknown?: boolean;
   onlyM3u?: boolean;
   onlyLiveTv?: boolean;
+  onlyNews?: boolean;
   onlyVod?: boolean;
   onlyQuarantined?: boolean;
   limit?: number;
   offset?: number;
 }) {
   const db = getRawDb();
-  let sql = `SELECT id, title, type, category, stream_url, poster_image_url, resolution, quality_tier, bitrate_kbps, response_ms, status, failure_count, source, priority, geo_country, last_checked_at, failover_group, custom_headers, quarantine_reason FROM autonomous_streams WHERE 1=1`;
+  let sql = `SELECT id, title, type, category, stream_url, poster_image_url, resolution, quality_tier, bitrate_kbps, response_ms, status, failure_count, source, source_website, priority, geo_country, audio_lang, platform_brand, origin_scope, media_kind, iptv_group, release_year, broadcaster, season_number, episode_number, last_checked_at, failover_group, custom_headers, quarantine_reason FROM autonomous_streams WHERE 1=1`;
   const params: any[] = [];
 
   if (opts.q) {
-    sql += ` AND (title LIKE ? OR stream_url LIKE ? OR category LIKE ?)`;
+    sql += ` AND (title LIKE ? OR stream_url LIKE ? OR category LIKE ? OR source LIKE ?)`;
     const pattern = `%${opts.q}%`;
-    params.push(pattern, pattern, pattern);
+    params.push(pattern, pattern, pattern, pattern);
   }
 
   if (opts.onlyQuarantined) {
@@ -2285,12 +3008,14 @@ export function listStreamsFiltered(opts: {
     sql += ` AND (source LIKE '%M3U%' OR source LIKE '%toplu%' OR source LIKE '%iptv%' OR source_website LIKE '%.m3u%' OR title LIKE '%M3U%' OR title LIKE '%IPTV%' OR stream_url LIKE '%.m3u%')`;
   }
 
-  if (opts.onlyLiveTv) {
-    sql += ` AND type = 'live_tv'`;
+  if (opts.onlyNews) {
+    sql += ` AND (${PURE_NEWS_SQL_CONDITION})`;
+  } else if (opts.onlyLiveTv) {
+    sql += ` AND (${PURE_LIVE_TV_SQL_CONDITION})`;
   }
 
   if (opts.onlyVod) {
-    sql += ` AND (type = 'movie' OR type = 'series')`;
+    sql += ` AND (${PURE_VOD_SQL_CONDITION})`;
   }
 
   if (opts.onlyUnknown) {

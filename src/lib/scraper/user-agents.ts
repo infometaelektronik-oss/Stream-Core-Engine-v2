@@ -144,27 +144,36 @@ export function randomProfile(family?: DeviceProfile["family"]): DeviceProfile {
 
 export function profileHeaders(
   p: DeviceProfile,
-  opts: { referer?: string; kind?: "document" | "media" | "api" } = {},
+  opts: { referer?: string; kind?: "document" | "media" | "api"; targetUrl?: string; method?: string } = {},
 ): Record<string, string> {
   const kind = opts.kind ?? "document";
+  const method = (opts.method ?? "GET").toUpperCase();
   const h: Record<string, string> = {
     "User-Agent": p.ua,
     "Accept-Language": pick(LANGS),
     "Accept-Encoding": "gzip, deflate, br",
     Connection: "keep-alive",
   };
+  let isCrossSite = false;
+  if (opts.referer && opts.targetUrl) {
+    try {
+      isCrossSite = new URL(opts.referer).origin !== new URL(opts.targetUrl).origin;
+    } catch {
+      isCrossSite = false;
+    }
+  }
   if (kind === "document") {
     h.Accept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
     h["Upgrade-Insecure-Requests"] = "1";
-    h["Sec-Fetch-Dest"] = "document";
+    h["Sec-Fetch-Dest"] = opts.referer ? "iframe" : "document";
     h["Sec-Fetch-Mode"] = "navigate";
-    h["Sec-Fetch-Site"] = opts.referer ? "same-origin" : "none";
+    h["Sec-Fetch-Site"] = opts.referer ? (isCrossSite ? "cross-site" : "same-origin") : "none";
     h["Sec-Fetch-User"] = "?1";
   } else if (kind === "media") {
     h.Accept = "*/*";
     h["Sec-Fetch-Dest"] = "empty";
     h["Sec-Fetch-Mode"] = "cors";
-    h["Sec-Fetch-Site"] = "cross-site";
+    h["Sec-Fetch-Site"] = opts.referer ? (isCrossSite ? "cross-site" : "same-origin") : "none";
   } else {
     h.Accept = "application/json, text/plain, */*";
   }
@@ -176,7 +185,10 @@ export function profileHeaders(
   if (opts.referer) {
     try {
       h.Referer = opts.referer;
-      h.Origin = new URL(opts.referer).origin;
+      // Never send Origin header on GET document/iframe navigations (anti-hotlink players like SetPlay reject it with 404)
+      if (kind !== "document" || method !== "GET") {
+        h.Origin = new URL(opts.referer).origin;
+      }
     } catch {
       /* ignore */
     }
@@ -243,8 +255,20 @@ export async function rawFetch(
   const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 10000);
   const started = Date.now();
   try {
+    const baseHeaders = profileHeaders(profile, {
+      referer: opts.referer,
+      kind: opts.kind,
+      targetUrl: url,
+      method: opts.method,
+    });
+    const extraUa = opts.extraHeaders?.["User-Agent"] || opts.extraHeaders?.["user-agent"];
+    if (extraUa && extraUa !== profile.ua) {
+      delete baseHeaders["Sec-Ch-Ua"];
+      delete baseHeaders["Sec-Ch-Ua-Mobile"];
+      delete baseHeaders["Sec-Ch-Ua-Platform"];
+    }
     const mergedHeaders: Record<string, string> = {
-      ...profileHeaders(profile, { referer: opts.referer, kind: opts.kind }),
+      ...baseHeaders,
       ...(opts.extraHeaders ?? {}),
     };
     if (!mergedHeaders.Cookie && !mergedHeaders.cookie) {

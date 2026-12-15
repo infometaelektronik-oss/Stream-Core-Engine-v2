@@ -183,7 +183,56 @@ export async function classifyDeadStreamsWithAi(
   }
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (apiKey && aiCandidates.length > 0 && !isGeminiQuotaCoolingDown("general")) {
+  const targetSlice = aiCandidates.slice(0, MAX_AI_ITEMS_PER_CYCLE);
+
+  if (targetSlice.length > 0 && (!apiKey || isGeminiQuotaCoolingDown("general"))) {
+    try {
+      const { runRoleStructuredTask } = await import("./ai-router.server");
+      for (let i = 0; i < targetSlice.length; i += AI_BATCH_SIZE) {
+        const batch = targetSlice.slice(i, i + AI_BATCH_SIZE);
+        const payload = batch.map((c) => ({
+          id: c.id,
+          title: (c.title || "").slice(0, 60),
+          url: (c.streamUrl || "").slice(0, 140),
+          domain: c.domain,
+          domainFails: domainFailCounts.get(c.domain) || 1,
+          httpStatus: c.httpStatus,
+          isVideo: c.isVideo,
+          fails: c.failureCount,
+          err: (c.errorReason || "").slice(0, 80),
+        }));
+        const out = await runRoleStructuredTask<{
+          results?: Array<{ id: string; classification: string; reason: string }>;
+        }>(
+          "dead_stream_doctor",
+          "Verilen başarısız yayın problarını kesin_olu, supheli veya saglam olarak sınıflandır.",
+          `Veriler: ${JSON.stringify(payload)}\nJSON: {"results": [{"id": string, "classification": "kesin_olu"|"supheli"|"saglam", "reason": string}]}`,
+          () => ({
+            results: batch.map((item) => {
+              const det = deterministicClassify(item, domainFailCounts);
+              return { id: item.id, classification: det.classification, reason: det.reason };
+            }),
+          })
+        );
+        for (const row of out.data?.results || []) {
+          if (!row?.id) continue;
+          const normClass: DeadClassification =
+            row.classification === "kesin_olu" ||
+            row.classification === "supheli" ||
+            row.classification === "saglam"
+              ? row.classification
+              : "supheli";
+          results.set(row.id, {
+            classification: normClass,
+            reason: row.reason || `${out.model} hata analizi`,
+            usedAi: out.provider !== "local_heuristic",
+          });
+        }
+      }
+    } catch {
+      /* fall through to deterministic */
+    }
+  } else if (apiKey && targetSlice.length > 0 && !isGeminiQuotaCoolingDown("general")) {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -194,7 +243,6 @@ export async function classifyDeadStreamsWithAi(
       },
     });
 
-    const targetSlice = aiCandidates.slice(0, MAX_AI_ITEMS_PER_CYCLE);
     for (let i = 0; i < targetSlice.length; i += AI_BATCH_SIZE) {
       if (isGeminiQuotaCoolingDown("general")) break;
       const batch = targetSlice.slice(i, i + AI_BATCH_SIZE);

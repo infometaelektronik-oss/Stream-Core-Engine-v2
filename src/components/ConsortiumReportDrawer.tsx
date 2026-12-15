@@ -44,8 +44,10 @@ interface ConsortiumSystemReport {
     totalStreams: number;
     activeStreams: number;
     liveTvActive: number;
+    newsCount?: number;
     vodMovies: number;
     vodSeries: number;
+    vodForeignSeries?: number;
     vodYesilcam: number;
     vodTurkSinema: number;
     vodFhd: number;
@@ -102,7 +104,7 @@ export function ConsortiumReportDrawer({ open, onClose, onAuditCompleted, showTo
 
   useEffect(() => {
     if (open) {
-      void loadReport(false);
+      void loadReport(true);
     }
   }, [open]);
 
@@ -308,9 +310,15 @@ export function ConsortiumReportDrawer({ open, onClose, onAuditCompleted, showTo
                     </div>
                   </div>
                   <div className="p-2.5 rounded-xl bg-black/55 border border-white/10">
-                    <div className="text-[10px] text-slate-400 font-mono">Canlı TV (Aktif)</div>
+                    <div className="text-[10px] text-slate-400 font-mono">Canlı TV (Saf)</div>
                     <div className="text-base font-black text-blue-300 font-mono tabular-nums mt-0.5">
                       {d.liveTvActive.toLocaleString("tr-TR")}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-black/55 border border-white/10">
+                    <div className="text-[10px] text-slate-400 font-mono">Haberler &amp; Bülten</div>
+                    <div className="text-base font-black text-sky-300 font-mono tabular-nums mt-0.5">
+                      {(d.newsCount ?? 0).toLocaleString("tr-TR")}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-xl bg-black/55 border border-white/10">
@@ -323,6 +331,12 @@ export function ConsortiumReportDrawer({ open, onClose, onAuditCompleted, showTo
                     <div className="text-[10px] text-slate-400 font-mono">Dizi Bölümleri</div>
                     <div className="text-base font-black text-violet-300 font-mono tabular-nums mt-0.5">
                       {d.vodSeries.toLocaleString("tr-TR")}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-black/55 border border-white/10">
+                    <div className="text-[10px] text-slate-400 font-mono">Yabancı / Platform</div>
+                    <div className="text-base font-black text-fuchsia-300 font-mono tabular-nums mt-0.5">
+                      {(d.vodForeignSeries ?? 0).toLocaleString("tr-TR")}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-xl bg-black/55 border border-white/10">

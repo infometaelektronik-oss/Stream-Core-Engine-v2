@@ -76,6 +76,13 @@ import {
   handleConsoleForumCrawl,
   handleConsoleTvBroRunAgent,
   handleConsoleTvBroStatus,
+  handleConsoleNewsList,
+  handleConsoleNewsCrawl,
+  handleConsoleMediaCrawlerPyStatus,
+  handleConsoleMediaCrawlerPyRun,
+  handleConsoleTvPrograms,
+  handleConsolePosterProxy,
+  handleConsoleVodResolvePosters,
 } from "./src/lib/server-api";
 import { adaptRoute } from "./src/lib/next-route-adapter";
 import { startAutonomousScheduler } from "./src/lib/scraper/scheduler.server";
@@ -233,6 +240,13 @@ async function startServer() {
   app.post("/api/console/forum/crawl", handleConsoleForumCrawl);
   app.post("/api/console/tvbro/run-agent", handleConsoleTvBroRunAgent);
   app.get("/api/console/tvbro/status", handleConsoleTvBroStatus);
+  app.get("/api/console/news", handleConsoleNewsList);
+  app.post("/api/console/news/crawl", handleConsoleNewsCrawl);
+  app.get("/api/console/media-crawler-py/status", handleConsoleMediaCrawlerPyStatus);
+  app.post("/api/console/media-crawler-py/run", handleConsoleMediaCrawlerPyRun);
+  app.get("/api/console/tv-programs", handleConsoleTvPrograms);
+  app.get("/api/console/poster", handleConsolePosterProxy);
+  app.post("/api/console/vod/resolve-posters", handleConsoleVodResolvePosters);
   app.get("/download/core-stream-engine.py", (_req, res) => {
     res.download(path.resolve(__dirname, "src/lib/core_stream_engine.py"), "core streamENGİNE.py");
   });

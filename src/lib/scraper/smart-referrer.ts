@@ -48,6 +48,18 @@ export function getSmartStreamHeaders(
     return headers;
   }
 
+  if (url.includes("pilavyerplay")) {
+    try {
+      const pOrigin = new URL(streamUrl).origin;
+      headers.Referer = `${pOrigin}/`;
+      headers.Origin = pOrigin;
+    } catch {
+      headers.Referer = "https://pilavyerplay.top/";
+      headers.Origin = "https://pilavyerplay.top";
+    }
+    return headers;
+  }
+
   // If explicit referer was passed in playlist or DB, prioritize it for anti-hotlinking
   if (explicitReferer && explicitReferer.startsWith("http")) {
     headers.Referer = explicitReferer;
@@ -192,13 +204,21 @@ export function getSmartStreamHeaders(
 
   // 11c. FastPlay / SetPlay & Turkish CDN edges (.cfd / hdfilmcehennemi / hdonlineizle)
   if (url.includes("fastplay.") || /\.cfd\//i.test(url)) {
-    headers.Referer = explicitReferer && explicitReferer.includes("setplay") ? "https://setplay.skin/" : "https://fastplay.mom/";
-    headers.Origin = "https://fastplay.mom";
+    headers["User-Agent"] = customHeaders?.["User-Agent"] || DEFAULT_UA;
+    let fpOrigin = "https://fastplay.mom";
+    if (url.includes("fastplay.")) {
+      try {
+        fpOrigin = new URL(streamUrl).origin;
+      } catch {}
+    }
+    headers.Referer = explicitReferer && explicitReferer.includes("setplay") ? "https://setplay.skin/" : `${fpOrigin}/`;
+    headers.Origin = fpOrigin;
     return headers;
   }
   if (url.includes("setplay.")) {
+    headers["User-Agent"] = customHeaders?.["User-Agent"] || DEFAULT_UA;
     headers.Referer = "https://www.hdfilmcehennemi.land/";
-    headers.Origin = "https://www.hdfilmcehennemi.land";
+    delete headers.Origin;
     return headers;
   }
   if (url.includes("hdonlineizle.") || url.includes("infilmizle.")) {

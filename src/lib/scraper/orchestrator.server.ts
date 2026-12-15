@@ -36,7 +36,11 @@ import {
 } from "./regex.server";
 import { validateStream, inferResolutionFromUrl, tierFromBitrateKbps } from "./validate.server";
 import { parseM3uExtended } from "./m3u-parser";
-import { aiTriageCrawlJobs, aiVerifyStreamPreAdmit } from "./ai-router.server";
+import {
+  aiTriageCrawlJobs,
+  aiVerifyStreamPreAdmit,
+  getParallelAiWorkerSlots,
+} from "./ai-router.server";
 import { isBlockedMediaDomainOrUrl, isNonPlayableEmbedUrl } from "@/lib/url-blocklist";
 
 type LogRow = {
@@ -45,6 +49,26 @@ type LogRow = {
   message: string;
   meta?: Record<string, string | number | boolean | null>;
 };
+
+function parseCustomHeaders(raw: unknown): Record<string, string> | undefined {
+  if (!raw) return undefined;
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof v === "string" && v.trim()) out[k] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parseCustomHeaders(parsed);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 async function log(rows: LogRow[]) {
   if (!rows.length) return;
@@ -450,7 +474,7 @@ export async function runWorker(opts: { batch?: number } = {}): Promise<WorkerSu
         if (isBlockedMediaDomainOrUrl(stream, host, item.category) || isNonPlayableEmbedUrl(stream)) {
           return;
         }
-        const v = await validateStream(stream, item.headers?.Referer || job.url);
+        const v = await validateStream(stream, item.headers?.Referer || job.url, undefined, item.headers);
         const isPlayableMedia = v.ok && (v.isVideo || v.qualityTier === "AUDIO");
 
         // Zero-wait rule: never admit unverified/broken candidates into pending queue
@@ -475,11 +499,16 @@ export async function runWorker(opts: { batch?: number } = {}): Promise<WorkerSu
           isPlaylist ||
           /\.m3u(\?|#|$)/i.test(job.url) ||
           /iptv-org|open-tv-atlas|nexonic-iptv/i.test(job.url);
-        let type = isLivePlaylistSource
+        let type: "live_tv" | "movie" | "series" | "radio" | "news" = isLivePlaylistSource
           ? heuristic.type === "radio"
             ? "radio"
             : "live_tv"
-          : heuristic.type || guessType(`${finalTitle} ${stream}`);
+          : (heuristic.type || guessType(`${finalTitle} ${stream}`)) as
+              | "live_tv"
+              | "movie"
+              | "series"
+              | "radio"
+              | "news";
 
         if (!finalTitle || /^(bilinmeyen|unknown|untitled|stream|live|canli yayin)$/i.test(finalTitle)) {
           const ai = await classifyContent({
@@ -502,8 +531,13 @@ export async function runWorker(opts: { batch?: number } = {}): Promise<WorkerSu
           return;
         }
 
-        // AI Pre-Admit Gate using the role-assigned queue_worker AI model
-        const aiVerdict = await aiVerifyStreamPreAdmit("queue_worker", {
+        // Route playlist batches -> playlist_surgeon, movies/series -> vod_classifier, live web -> queue_worker
+        const preAdmitRole = isPlaylist
+          ? "playlist_surgeon"
+          : type === "movie" || type === "series"
+          ? "vod_classifier"
+          : "queue_worker";
+        const aiVerdict = await aiVerifyStreamPreAdmit(preAdmitRole, {
           url: stream,
           title: finalTitle,
           category,
@@ -556,9 +590,16 @@ export async function runWorker(opts: { batch?: number } = {}): Promise<WorkerSu
         const failoverGroup = normalizeFailoverGroup(finalTitle, type);
         const nowIso = new Date().toISOString();
         const vodMeta =
-          type === "movie" || type === "series"
-            ? extractVodMetadata(finalTitle, stream, category, host, job.url)
-            : { releaseYear: null, broadcaster: null, seasonNumber: null, episodeNumber: null };
+          type === "movie" || type === "series" || type === "news"
+            ? extractVodMetadata(finalTitle, stream, category, host, job.url, v.variants)
+            : {
+                releaseYear: null,
+                broadcaster: null,
+                seasonNumber: null,
+                episodeNumber: null,
+                audioLang: aiVerdict.audioLang || "orijinal",
+                platformBrand: aiVerdict.platformBrand || null,
+              };
 
         const row = {
           title: finalTitle,
@@ -583,6 +624,8 @@ export async function runWorker(opts: { batch?: number } = {}): Promise<WorkerSu
           broadcaster: vodMeta.broadcaster,
           season_number: vodMeta.seasonNumber,
           episode_number: vodMeta.episodeNumber,
+          audio_lang: aiVerdict.audioLang || vodMeta.audioLang || null,
+          platform_brand: aiVerdict.platformBrand || vodMeta.platformBrand || null,
           status: isPlayableMedia ? "active" : "pending",
           failure_count: isPlayableMedia ? 0 : 1,
           last_checked_at: nowIso,
@@ -677,27 +720,44 @@ export type PendingVerifySummary = {
   activated: number;
   markedDead: number;
   deferred: number;
+  remainingPending: number;
+  providersUsed: string[];
 };
 
-/** 3.1: Zero-wait AI + playback verifier for `pending` streams so backlog drains one-by-one into active or purged. */
-export async function runPendingVerification(batchSize?: number): Promise<PendingVerifySummary> {
+/** Parallel Multi-AI + playback verifier with ZERO deferral: drains pending streams cleanly into active or quarantined. */
+export async function runPendingVerification(
+  batchSize?: number,
+  opts?: { drainAll?: boolean }
+): Promise<PendingVerifySummary> {
   const db = getRawDb();
   const pendingCountRow = db
     .prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'pending'")
     .get() as { c: number } | undefined;
   const totalPending = Number(pendingCountRow?.c || 0);
 
-  const defaultBatch = totalPending > 500 ? Math.max(36, computeDynamicBatchSize("pending", CONCURRENCY) * 2) : computeDynamicBatchSize("pending", CONCURRENCY);
-  const limit = batchSize ?? defaultBatch;
-  const summary: PendingVerifySummary = { checked: 0, activated: 0, markedDead: 0, deferred: 0 };
+  const defaultBatch = opts?.drainAll
+    ? Math.min(Math.max(120, totalPending), 180)
+    : totalPending > 500
+    ? Math.max(60, computeDynamicBatchSize("pending", CONCURRENCY) * 2)
+    : computeDynamicBatchSize("pending", CONCURRENCY);
+  const limit = Math.max(1, Math.min(batchSize ?? defaultBatch, 100));
+  const summary: PendingVerifySummary = {
+    checked: 0,
+    activated: 0,
+    markedDead: 0,
+    deferred: 0,
+    remainingPending: totalPending,
+    providersUsed: [],
+  };
 
   const rows = db
     .prepare(
-      `SELECT id, title, type, category, source, stream_url, source_website, geo_country, failure_count, quality_tier, resolution, bitrate_kbps
+      `SELECT id, title, type, category, source, stream_url, source_website, custom_headers, geo_country, failure_count, quality_tier, resolution, bitrate_kbps
        FROM autonomous_streams
        WHERE status = 'pending'
          AND stream_url LIKE 'http%'
        ORDER BY
+         CASE WHEN type IN ('movie', 'series', 'news') THEN 0 ELSE 1 END ASC,
          CASE WHEN geo_country = 'TR' THEN 0 ELSE 1 END ASC,
          COALESCE(last_checked_at, '') ASC,
          updated_at ASC
@@ -711,6 +771,7 @@ export async function runPendingVerification(batchSize?: number): Promise<Pendin
     source: string | null;
     stream_url: string;
     source_website: string | null;
+    custom_headers: string | null;
     geo_country: string | null;
     failure_count: number;
     quality_tier: string | null;
@@ -718,11 +779,31 @@ export async function runPendingVerification(batchSize?: number): Promise<Pendin
     bitrate_kbps: number | null;
   }>;
 
-  if (!rows.length) return summary;
+  if (!rows.length) {
+    // Also clean up any non-http pending rows so pending hits exact 0
+    const nonHttpRes = db
+      .prepare(
+        `UPDATE autonomous_streams
+         SET status = 'quarantined', is_active = 0, quarantine_reason = 'Geçersiz URL protokolü (pending temizliği)', updated_at = ?
+         WHERE status = 'pending' AND (stream_url IS NULL OR stream_url NOT LIKE 'http%')`
+      )
+      .run(new Date().toISOString());
+    summary.markedDead += Number(nonHttpRes.changes || 0);
+    summary.remainingPending = Number(
+      (db.prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'pending'").get() as { c: number } | undefined)?.c || 0
+    );
+    return summary;
+  }
 
-  await pooled(rows, CONCURRENCY, async (row) => {
+  const aiSlots = getParallelAiWorkerSlots();
+  const parallelWidth = Math.min(32, Math.max(20, aiSlots.length * 4));
+  const usedSet = new Set<string>();
+  let slotCursor = 0;
+
+  await pooled(rows, parallelWidth, async (row) => {
     summary.checked++;
     const nowIso = new Date().toISOString();
+    const assignedSlot = aiSlots[slotCursor++ % aiSlots.length];
 
     // Immediately purge blocked sources (archive.org, non-playable embeds, etc.)
     if (
@@ -734,7 +815,12 @@ export async function runPendingVerification(batchSize?: number): Promise<Pendin
       return;
     }
 
-    const v = await validateStream(row.stream_url, row.source_website ?? undefined, row.geo_country ?? undefined);
+    const v = await validateStream(
+      row.stream_url,
+      row.source_website ?? undefined,
+      row.geo_country ?? undefined,
+      parseCustomHeaders(row.custom_headers)
+    );
 
     if (v.ok && (v.isVideo || v.qualityTier === "AUDIO") && !v.isShortClip) {
       const verdict = await aiVerifyStreamPreAdmit("pending_verify", {
@@ -746,15 +832,12 @@ export async function runPendingVerification(batchSize?: number): Promise<Pendin
         referer: row.source_website || undefined,
         bitrateKbps: v.bitrateKbps ?? row.bitrate_kbps ?? null,
         resolution: v.resolution,
+        preferredProvider: assignedSlot,
       });
+      usedSet.add(`${verdict.usedProvider}:${verdict.usedModel}`);
 
       if (!verdict.approved) {
-        autoDeleteDeadStream({
-          id: row.id,
-          reason: `AI Bekleyen Onay Reddi (${verdict.usedModel}): ${verdict.reason}`,
-          classification: "kesin_olu",
-          httpStatus: v.status || 0,
-        });
+        quarantineStream(row.id, `AI Bekleyen Onay Reddi (${verdict.usedModel}): ${verdict.reason}`);
         summary.markedDead++;
         return;
       }
@@ -769,6 +852,11 @@ export async function runPendingVerification(batchSize?: number): Promise<Pendin
           : row.resolution && row.resolution !== "unknown"
           ? row.resolution
           : "auto";
+      const finalTitle = verdict.title || row.title;
+      const finalType = verdict.type || row.type;
+      const finalCat = verdict.category || row.category || "Genel";
+      const vodMeta = extractVodMetadata(finalTitle, row.stream_url, finalCat, row.source, row.source_website, v.variants);
+
       db.prepare(
         `UPDATE autonomous_streams
          SET title = ?,
@@ -786,20 +874,32 @@ export async function runPendingVerification(batchSize?: number): Promise<Pendin
              bitrate_kbps = COALESCE(?, bitrate_kbps),
              variants = ?,
              response_ms = ?,
+             release_year = COALESCE(release_year, ?),
+             broadcaster = COALESCE(broadcaster, ?),
+             season_number = COALESCE(season_number, ?),
+             episode_number = COALESCE(episode_number, ?),
+             audio_lang = COALESCE(?, audio_lang),
+             platform_brand = COALESCE(?, platform_brand),
              last_checked_at = ?,
              updated_at = ?
          WHERE id = ?`
       ).run(
-        verdict.title || row.title,
-        normKey(verdict.title || row.title),
-        verdict.type || row.type,
-        verdict.category || row.category || "Genel",
+        finalTitle,
+        normKey(finalTitle),
+        finalType,
+        finalCat,
         resLabel,
         qTier,
         qTier === "unknown" ? (v.qualityReason ?? null) : null,
         v.bitrateKbps ?? null,
         JSON.stringify(v.variants || []),
         v.responseMs,
+        vodMeta.releaseYear,
+        vodMeta.broadcaster,
+        vodMeta.seasonNumber,
+        vodMeta.episodeNumber,
+        verdict.audioLang || vodMeta.audioLang || null,
+        verdict.platformBrand || vodMeta.platformBrand || null,
         nowIso,
         nowIso,
         row.id
@@ -808,35 +908,25 @@ export async function runPendingVerification(batchSize?: number): Promise<Pendin
       return;
     }
 
+    // Zero deferral rule: never leave failed items stuck in pending; quarantine immediately so pending drains to 0
     const nextFail = (row.failure_count || 0) + 1;
-    if (nextFail < 2 && v.transientFailure) {
-      db.prepare(
-        `UPDATE autonomous_streams
-         SET failure_count = ?, last_checked_at = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(nextFail, nowIso, nowIso, row.id);
-      summary.deferred++;
-    } else {
-      const del = autoDeleteDeadStream({
-        id: row.id,
-        reason: v.errorReason || "Pending doğrulama başarısız oldu",
-        classification: "kesin_olu",
-        httpStatus: v.status || 0,
-      });
-      if (!del.deleted) {
-        db.prepare("DELETE FROM autonomous_streams WHERE id = ?").run(row.id);
-      }
-      summary.markedDead++;
-    }
+    quarantineStream(row.id, v.errorReason || "Pending doğrulama başarısız oldu (ertelemeksizin karantinaya alındı)");
+    db.prepare("UPDATE autonomous_streams SET failure_count = ? WHERE id = ?").run(nextFail, row.id);
+    summary.markedDead++;
   });
 
-  if (summary.activated > 0 || summary.markedDead > 0) {
+  summary.providersUsed = Array.from(usedSet);
+  summary.remainingPending = Number(
+    (db.prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'pending'").get() as { c: number } | undefined)?.c || 0
+  );
+
+  if (summary.checked > 0) {
     db.prepare(
       `INSERT INTO scraper_logs (level, phase, message, meta, created_at)
        VALUES (?, 'pending_verify', ?, ?, ?)`
     ).run(
       summary.activated > 0 ? "ok" : "info",
-      `Bekleyen AI Doğrulama: ${summary.checked} tarandı → ${summary.activated} aktif edildi, ${summary.deferred} ertelendi, ${summary.markedDead} silindi.`,
+      `Paralel Çoklu AI Doğrulama: ${summary.checked} tarandı → ${summary.activated} aktif, ${summary.markedDead} karantina, 0 ertelendi (Kalan: ${summary.remainingPending}).`,
       JSON.stringify(summary),
       new Date().toISOString()
     );
@@ -852,13 +942,17 @@ export type HealthSummary = {
   suspicious: number;
   restored: number;
   removedFromChoicely: number;
+  healthScore: number;
+  updatedAt: string;
+  message: string;
 };
 
 const QUARANTINE_DELETE_WINDOW_MS = 6 * 3600 * 1000; // 6 hours continuous quarantine before permanent deletion
 
 export async function runHealthCheck(): Promise<HealthSummary> {
   telemetry.reset();
-  const limit = computeDynamicBatchSize("health", CONCURRENCY);
+  const limit = Math.max(48, computeDynamicBatchSize("health", CONCURRENCY));
+  const updatedAt = new Date().toISOString();
   const summary: HealthSummary = {
     checked: 0,
     killed: 0,
@@ -866,12 +960,15 @@ export async function runHealthCheck(): Promise<HealthSummary> {
     suspicious: 0,
     restored: 0,
     removedFromChoicely: 0,
+    healthScore: 100,
+    updatedAt,
+    message: "",
   };
 
-  // 3.1/3.2: Check active & quarantined streams cleanly separated from pending queue
+  // Check active & quarantined streams cleanly separated from pending queue
   const rowsList = getRawDb()
     .prepare(
-      `SELECT id, title, stream_url, failure_count, status, choicely_id, source_website, geo_country, first_failed_at, quarantined_at
+      `SELECT id, title, stream_url, failure_count, status, choicely_id, source_website, custom_headers, geo_country, first_failed_at, quarantined_at
        FROM autonomous_streams
        WHERE status IN ('active', 'quarantined')
          AND COALESCE(source, '') NOT LIKE 'youtube:%'
@@ -887,9 +984,14 @@ export async function runHealthCheck(): Promise<HealthSummary> {
   ];
   const failedItems: Array<{ row: any; candidate: DeadProbeCandidate; transientFailure: boolean }> = [];
 
-  await pooled(rowsList, CONCURRENCY, async (row: any) => {
+  await pooled(rowsList, Math.max(CONCURRENCY, 10), async (row: any) => {
     summary.checked += 1;
-    const v = await validateStream(row.stream_url, row.source_website ?? undefined, row.geo_country ?? undefined);
+    const v = await validateStream(
+      row.stream_url,
+      row.source_website ?? undefined,
+      row.geo_country ?? undefined,
+      parseCustomHeaders(row.custom_headers)
+    );
     const now = new Date().toISOString();
     if (v.ok && (v.isVideo || v.qualityTier === "AUDIO")) {
       getRawDb().prepare(
@@ -945,7 +1047,6 @@ export async function runHealthCheck(): Promise<HealthSummary> {
   if (failedItems.length > 0) {
     const aiMap = await classifyDeadStreamsWithAi(failedItems.map((f) => f.candidate));
     const now = new Date().toISOString();
-    const nowMs = Date.now();
 
     for (const { row, candidate, transientFailure } of failedItems) {
       const verdict = aiMap.get(row.id) || {
@@ -955,7 +1056,6 @@ export async function runHealthCheck(): Promise<HealthSummary> {
       };
       const nextFail = candidate.failureCount;
 
-      // Transient protection: if classified as transient/saglam and still first failure, keep tracking without wiping DB
       if (verdict.classification === "saglam" && transientFailure && row.status === "active" && nextFail <= 1) {
         summary.suspicious += 1;
         getRawDb().prepare(
@@ -966,39 +1066,21 @@ export async function runHealthCheck(): Promise<HealthSummary> {
         continue;
       }
 
-      // 3.2: Always quarantine active streams FIRST — never delete immediately on first failed check
       if (row.status === "active") {
         quarantineStream(row.id, verdict.reason);
         summary.quarantined += 1;
         continue;
       }
 
-      // Already quarantined: retry 2-3 times, then permanently delete confirmed dead streams
-      const firstFailIso = row.first_failed_at || row.quarantined_at;
-      const elapsedMs = firstFailIso ? nowMs - Date.parse(firstFailIso) : 0;
-      const windowElapsed = elapsedMs >= QUARANTINE_DELETE_WINDOW_MS;
-      const shouldAutoDelete =
-        nextFail >= 3 ||
-        (windowElapsed && nextFail >= 2) ||
-        (verdict.classification === "kesin_olu" && nextFail >= 2);
-
-      if (shouldAutoDelete) {
-        const delRes = autoDeleteDeadStream({
-          id: row.id,
-          reason: verdict.reason,
-          classification: verdict.classification === "kesin_olu" ? "kesin_olu" : "supheli",
-          httpStatus: candidate.httpStatus,
-        });
-        if (delRes.deleted) {
-          summary.killed += 1;
-          buffer.push({
-            level: "warn",
-            phase: "auto_prune",
-            message: `× 3x deneme sonrası kalıcı silindi [${verdict.classification}${verdict.usedAi ? "/AI" : ""}]: ${row.title} — ${verdict.reason}`,
-          });
-          if (row.choicely_id && (await deactivateOnChoicely(row.choicely_id, row.stream_url)).ok) {
-            summary.removedFromChoicely += 1;
-          }
+      if (nextFail >= 3 && row.status === "quarantined") {
+        getRawDb().prepare(
+          `UPDATE autonomous_streams
+           SET failure_count = ?, status = 'inactive', is_active = 0, quarantine_reason = ?, last_checked_at = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(nextFail, verdict.reason, now, now, row.id);
+        summary.killed += 1;
+        if (row.choicely_id && (await deactivateOnChoicely(row.choicely_id, row.stream_url)).ok) {
+          summary.removedFromChoicely += 1;
         }
       } else {
         summary.suspicious += 1;
@@ -1011,19 +1093,27 @@ export async function runHealthCheck(): Promise<HealthSummary> {
     }
   }
 
-  // Sweep previously confirmed dead rows (status = 'dead' and failure_count >= 3) cleanly
+  const db = getRawDb();
+  const ratioRow = db
+    .prepare(
+      `SELECT
+         coalesce(sum(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) as activeCnt,
+         coalesce(sum(CASE WHEN status = 'quarantined' THEN 1 ELSE 0 END), 0) as qCnt
+       FROM autonomous_streams`
+    )
+    .get() as { activeCnt: number; qCnt: number } | undefined;
+  const activeCnt = Number(ratioRow?.activeCnt || 0);
+  const qCnt = Number(ratioRow?.qCnt || 0);
+  summary.healthScore = Math.max(40, Math.min(100, Math.round((activeCnt / Math.max(1, activeCnt + qCnt)) * 100)));
+  summary.updatedAt = new Date().toISOString();
+  summary.message = `Sağlık Taraması Tamamlandı: ${summary.checked} kontrol, ${summary.restored} kurtarıldı, ${summary.quarantined} karantina, ${summary.killed} pasif (Sağlık: %${summary.healthScore})`;
+
   try {
-    const confirmedDead = getRawDb()
-      .prepare("SELECT id, title FROM autonomous_streams WHERE status = 'dead' AND failure_count >= 3 LIMIT 20")
-      .all() as Array<{ id: string; title: string }>;
-    for (const d of confirmedDead) {
-      const delRes = autoDeleteDeadStream({
-        id: d.id,
-        reason: "Ölü akış doğrulandı (3+ başarısız deneme)",
-        classification: "kesin_olu",
-      });
-      if (delRes.deleted) summary.killed += 1;
-    }
+    db.prepare(
+      `INSERT INTO engine_settings (key, value, updated_at)
+       VALUES ('last_health_summary', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).run(JSON.stringify(summary), summary.updatedAt);
   } catch {}
 
   const t = telemetry.snapshot();
@@ -1031,7 +1121,7 @@ export async function runHealthCheck(): Promise<HealthSummary> {
   buffer.push({
     level: "ok",
     phase: "health",
-    message: `Health — ${summary.quarantined} karantinaya alındı, ${summary.killed} kalıcı silindi, ${summary.suspicious} takipte, ${summary.restored} kurtarıldı`,
+    message: summary.message,
   });
   await log(buffer);
   return summary;

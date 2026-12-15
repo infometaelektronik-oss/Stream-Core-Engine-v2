@@ -15,7 +15,7 @@ export interface CapturedStream {
   type: "hls" | "dash" | "mp4" | "other";
   title?: string;
   category?: string;
-  persistedType?: "live_tv" | "movie" | "series";
+  persistedType?: "live_tv" | "movie" | "series" | "news";
   referer?: string;
   cookies?: string;
   userAgent?: string;

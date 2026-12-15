@@ -1,7 +1,7 @@
 // Choicely Sync Service — push/delete Choicely'e her yeni/değişen kayıt gönderilir.
 type StreamPayload = {
   title: string;
-  type: "live_tv" | "movie" | "series" | "radio";
+  type: "live_tv" | "movie" | "series" | "radio" | "news";
   source: string;
   category: string;
   poster_image_url: string | null;

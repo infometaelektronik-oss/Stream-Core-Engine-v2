@@ -16,9 +16,20 @@ export interface MovieItem {
 }
 
 /**
- * Archive.org / Arşiv Sinema ve Tears of Steel gibi sahte/düşük kaliteli katalog öğeleri
- * kullanıcı talebi gereği kalıcı olarak kaldırıldı.
- * Gerçek filmler VOD Portalları, Forum Tarayıcısı ve Otonom TV-Bro Playwright Ajanı ile
- * doğrudan oynatılabilir akış olarak doğrulanıp eklenir.
+ * HDFilmCehennemi dinamik SetPlay -> FastPlay (X-Sp / verify) imzalı HLS kullandığı için
+ * sabit süre-sonlu akış linkleri statik dizi yerine canlı keşif tohumları üzerinden
+ * gerçek zamanlı çözülüp doğrulanarak autonomous_streams tablosuna eklenir.
  */
+export const HDFILMCEHENNEMI_PORTAL_SEEDS: readonly string[] = [
+  "https://www.hdfilmcehennemi.land/film/",
+  "https://www.hdfilmcehennemi.land/yerli-film-izle-3/",
+  "https://www.hdfilmcehennemi.land/turkce-dublaj-filmler-izle-1/",
+  "https://www.hdfilmcehennemi.land/turkce-altyazili-filmler-izle-1/",
+  "https://www.hdfilmcehennemi.land/dizi/",
+  "https://www.hdfilmcehennemi.land/turkce-dublaj-diziler-izle-1/",
+  "https://www.hdfilmcehennemi.land/turkce-altyazili-diziler-izle/",
+  "https://www.hdfilmcehennemi.land/yerli-dizi-izle-3/",
+  "https://www.hdfilmcehennemi.land/",
+];
+
 export const HDFILMCEHENNEMI_MOVIES: MovieItem[] = [];

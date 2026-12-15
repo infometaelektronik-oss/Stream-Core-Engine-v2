@@ -2,16 +2,31 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   isLiveTvBroadcastItem,
+  isNewsStreamOrProgram,
   isYesilcamMovie,
   isTurkishCinemaMovie,
+  isForeignOrPlatformSeries,
+  isTvOrComedyProgram,
+  detectTvProgramCategory,
+  deriveTitleFromSlugUrl,
+  computeIptvTaxonomy,
+  detectVodAudioLanguage,
+  detectPlatformBrand,
   classifyMovieCinemaGroup,
+  PURE_LIVE_TV_SQL_CONDITION,
+  PURE_NEWS_SQL_CONDITION,
+  PURE_TV_PROGRAMS_SQL_CONDITION,
+  COMEDY_TV_PROGRAM_SQL_CONDITION,
   PURE_VOD_SQL_CONDITION,
+  FOREIGN_SERIES_SQL_CONDITION,
   YESILCAM_SQL_CONDITION,
   TURK_SINEMA_SQL_CONDITION,
 } from "./turkish-cinema-classifier";
 import { getRawDb, cleanLegacyDiscoveryQueries, extractVodMetadata } from "./db";
 import { getVodOverviewData } from "./scraper/turkish-media-crawler.server";
 import { isApiKeyRequired } from "./server-api";
+import { getSmartStreamHeaders } from "./scraper/smart-referrer";
+import { isAudioOnlyOrSubVariantUrl } from "./scraper/validate.server";
 import { isSafeOutboundWebhookUrl } from "./scraper/webhooks.server";
 import {
   formatFriendlyGeminiError,
@@ -298,6 +313,124 @@ describe("turkish-cinema-classifier", () => {
       db.prepare("DELETE FROM autonomous_streams WHERE id IN (?, ?, ?)").run(...fixtureIds);
     }
   });
+
+  it("isolates Haberler programs (ATV'de Hafta Sonu, Ana Haber) from Diziler & Live TV, and foreign films from Türk Sineması", () => {
+    assert.equal(
+      isNewsStreamOrProgram({
+        title: "ATV'de Hafta Sonu 186. Bölüm",
+        type: "series",
+        category: "Dizi",
+        source: "ATV",
+        source_website: "https://www.atv.com.tr/atvde-hafta-sonu",
+      }),
+      true
+    );
+    assert.equal(
+      isNewsStreamOrProgram({
+        title: "Kanal D Ana Haber",
+        type: "news",
+        category: "Haber",
+      }),
+      true
+    );
+    assert.equal(
+      isTurkishCinemaMovie({
+        title: "John Wick 4 (2023) Türkçe Dublaj",
+        type: "movie",
+        category: "Aksiyon",
+        geo_country: "TR",
+        source: "HD Film Cehennemi",
+      }),
+      false
+    );
+    assert.equal(
+      isTurkishCinemaMovie({
+        title: "In the Grey (2026) Türkçe Altyazılı",
+        type: "movie",
+        category: "Aksiyon",
+        geo_country: "TR",
+        source: "FilmMakinesi",
+      }),
+      false
+    );
+
+    assert.equal(detectVodAudioLanguage("Matrix (1999) Türkçe Dublaj", "https://cdn.example/matrix.mp4", "Bilim Kurgu"), "dublaj");
+    assert.equal(detectVodAudioLanguage("Dark S01E01 Türkçe Altyazılı", "https://cdn.example/dark.m3u8", "Dizi"), "altyazili");
+    assert.equal(detectVodAudioLanguage("Kızılcık Şerbeti 85. Bölüm", "https://cdn.example/ks.m3u8", "Dizi", "Show TV", "https://www.showtv.com.tr"), "yerli");
+
+    assert.equal(detectPlatformBrand("Stranger Things 4. Sezon", "https://cdn.example/st.m3u8", "Netflix", "https://filmakinesi.biz/platform/netflix"), "Netflix");
+    assert.equal(detectPlatformBrand("Sorgu 1. Bölüm", "https://cdn.example/sorgu.m3u8", "TOD / beIN", "https://filmakinesi.biz/platform/tod"), "TOD / beIN");
+
+    assert.equal(
+      isForeignOrPlatformSeries({
+        title: "Stranger Things 4. Sezon 1. Bölüm",
+        type: "series",
+        category: "Yabancı Dizi",
+        platform_brand: "Netflix",
+        audio_lang: "dublaj",
+      }),
+      true
+    );
+    assert.equal(
+      isForeignOrPlatformSeries({
+        title: "Kızılcık Şerbeti 85. Bölüm",
+        type: "series",
+        category: "Yerli Dizi",
+        broadcaster: "Show TV",
+        audio_lang: "yerli",
+        geo_country: "TR",
+      }),
+      false
+    );
+    assert.equal(
+      detectVodAudioLanguage("Teşkilat 197. Bölüm", "https://cdn.example/t197.m3u8", "Dizi", "TrDiziİzle", "https://www.trdiziizle.tv/teskilat"),
+      "yerli"
+    );
+    assert.equal(
+      isForeignOrPlatformSeries({
+        title: "Teşkilat 197. Bölüm",
+        type: "series",
+        category: "Dizi",
+        source: "TrDiziİzle",
+        source_website: "https://www.trdiziizle.tv/teskilat-197-bolum",
+        audio_lang: "orijinal",
+        geo_country: "TR",
+      }),
+      false
+    );
+
+    const db = getRawDb();
+    const nowIso = new Date().toISOString();
+    const ids = ["iso-test-news", "iso-test-foreign-mov", "iso-test-foreign-ser", "iso-test-tr-ser"];
+    const ins = db.prepare(`
+      INSERT OR REPLACE INTO autonomous_streams (
+        id, title, normalized_title, type, category, stream_url, source, source_website,
+        geo_country, audio_lang, platform_brand, status, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)
+    `);
+    ins.run(ids[0], "ATV'de Hafta Sonu 186. Bölüm", "atvdehaftasonu186", "news", "Haber Programları", "https://cdn.example/atv-hs.m3u8", "ATV Haber Botu", "https://www.atv.com.tr/atvde-hafta-sonu", "TR", "yerli", "Ulusal TV", nowIso, nowIso);
+    ins.run(ids[1], "John Wick 4 (2023) Türkçe Dublaj", "johnwick4", "movie", "Aksiyon", "https://cdn.example/jw4.mp4", "HD Film Cehennemi", "https://hdfilmcehennemi.land/john-wick-4", "TR", "dublaj", null, nowIso, nowIso);
+    ins.run(ids[2], "Wednesday 1. Sezon 1. Bölüm Türkçe Dublaj", "wednesdays01e01", "series", "Yabancı Dizi", "https://cdn.example/wed.m3u8", "DiziPal", "https://dizipal.example/wednesday", "GLOBAL", "dublaj", "Netflix", nowIso, nowIso);
+    ins.run(ids[3], "Kızılcık Şerbeti 85. Bölüm", "kizilcikserbeti85", "series", "Yerli Dizi", "https://cdn.example/ks85.m3u8", "Show TV", "https://www.showtv.com.tr/diziler/kizilcik-serbeti", "TR", "yerli", "Ulusal TV", nowIso, nowIso);
+
+    try {
+      const newsIds = new Set((db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_NEWS_SQL_CONDITION}`).all() as { id: string }[]).map((r) => r.id));
+      const liveIds = new Set((db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_LIVE_TV_SQL_CONDITION}`).all() as { id: string }[]).map((r) => r.id));
+      const vodIds = new Set((db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_VOD_SQL_CONDITION}`).all() as { id: string }[]).map((r) => r.id));
+      const foreignSerIds = new Set((db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_VOD_SQL_CONDITION} AND (${FOREIGN_SERIES_SQL_CONDITION})`).all() as { id: string }[]).map((r) => r.id));
+      const turkCinIds = new Set((db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_VOD_SQL_CONDITION} AND ((${YESILCAM_SQL_CONDITION}) OR (${TURK_SINEMA_SQL_CONDITION}))`).all() as { id: string }[]).map((r) => r.id));
+
+      assert.equal(newsIds.has(ids[0]), true);
+      assert.equal(vodIds.has(ids[0]), false);
+      assert.equal(liveIds.has(ids[0]), false);
+      assert.equal(liveIds.has(ids[1]), false);
+      assert.equal(turkCinIds.has(ids[1]), false, "Foreign dubbed movie must NOT enter Turkish Cinema");
+      assert.equal(foreignSerIds.has(ids[2]), true);
+      assert.equal(foreignSerIds.has(ids[3]), false, "Turkish national series must NOT enter Foreign Series");
+    } finally {
+      db.prepare("DELETE FROM autonomous_streams WHERE id IN (?, ?, ?, ?)").run(...ids);
+    }
+  });
 });
 
 describe("system-upgrades-verification", () => {
@@ -386,5 +519,114 @@ describe("system-upgrades-verification", () => {
     assert.ok(friendly.includes("429 RESOURCE_EXHAUSTED"));
     assert.ok(friendly.includes("Settings > Secrets"));
     resetGeminiQuotaGuardForTests();
+  });
+
+  it("isolates TV & Comedy programs from VOD/Series while preserving news isolation", () => {
+    assert.equal(isTvOrComedyProgram({ title: "Güldür Güldür Show 405. Bölüm", type: "series" }), true);
+    assert.equal(
+      detectTvProgramCategory({ title: "Güldür Güldür Show 405. Bölüm", type: "program" }),
+      "Komedi TV Programları"
+    );
+    assert.equal(
+      detectTvProgramCategory({ title: "Çok Güzel Hareketler 2 195. Bölüm", type: "program" }),
+      "Komedi TV Programları"
+    );
+    assert.equal(
+      detectTvProgramCategory({ title: "Var Mısın Yok Musun 12. Bölüm", type: "program" }),
+      "Yarışma & Reality"
+    );
+    assert.equal(
+      detectTvProgramCategory({ title: "MasterChef Türkiye 2025", type: "program" }),
+      "Yarışma & Reality"
+    );
+    assert.equal(
+      detectTvProgramCategory({ title: "Müge Anlı ile Tatlı Sert", type: "program" }),
+      "Gündüz & Talk Show"
+    );
+    assert.equal(
+      isTvOrComedyProgram({ title: "ATV'de Hafta Sonu 186. Bölüm", type: "news", source: "ATV" }),
+      false,
+      "News programs must never be reclassified as TV entertainment programs"
+    );
+
+    const db = getRawDb();
+    const nowIso = new Date().toISOString();
+    const ids = ["tvp-test-comedy", "tvp-test-reality", "tvp-test-series"];
+    const ins = db.prepare(`
+      INSERT OR REPLACE INTO autonomous_streams (
+        id, title, normalized_title, type, category, stream_url, source, source_website,
+        geo_country, audio_lang, platform_brand, status, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)
+    `);
+    ins.run(ids[0], "Güldür Güldür Show 405. Bölüm", "guldurguldur405", "program", "Komedi TV Programları", "https://cdn.example/gg405.m3u8", "Show TV", "https://www.showtv.com.tr/programlar/guldur-guldur/1534", "TR", "yerli", "Ulusal TV", nowIso, nowIso);
+    ins.run(ids[1], "Survivor All Star 2025 14. Bölüm", "survivor14", "program", "Yarışma & Reality", "https://cdn.example/surv14.m3u8", "TV8", "https://www.tv8.com.tr/survivor", "TR", "yerli", "Ulusal TV", nowIso, nowIso);
+    ins.run(ids[2], "Bahar 35. Bölüm", "bahar35", "series", "Yerli Dizi", "https://cdn.example/bahar35.m3u8", "Show TV", "https://www.showtv.com.tr/diziler/bahar", "TR", "yerli", "Ulusal TV", nowIso, nowIso);
+
+    try {
+      const progIds = new Set(
+        (db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_TV_PROGRAMS_SQL_CONDITION}`).all() as { id: string }[]).map((r) => r.id)
+      );
+      const comedyIds = new Set(
+        (db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_TV_PROGRAMS_SQL_CONDITION} AND (${COMEDY_TV_PROGRAM_SQL_CONDITION})`).all() as { id: string }[]).map((r) => r.id)
+      );
+      const vodIds = new Set(
+        (db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_VOD_SQL_CONDITION}`).all() as { id: string }[]).map((r) => r.id)
+      );
+      assert.equal(progIds.has(ids[0]), true);
+      assert.equal(progIds.has(ids[1]), true);
+      assert.equal(progIds.has(ids[2]), false);
+      assert.equal(comedyIds.has(ids[0]), true);
+      assert.equal(comedyIds.has(ids[1]), false);
+      assert.equal(vodIds.has(ids[0]), false, "Comedy TV show must NOT appear in VOD");
+      assert.equal(vodIds.has(ids[1]), false, "Reality show must NOT appear in VOD");
+      assert.equal(vodIds.has(ids[2]), true);
+    } finally {
+      db.prepare("DELETE FROM autonomous_streams WHERE id IN (?, ?, ?)").run(...ids);
+    }
+  });
+
+  it("computes IPTV taxonomy across Yerli/Yabancı platforms, cleans generic titles, and validates PilavyerPlay rules", () => {
+    const cleanedTitle = deriveTitleFromSlugUrl(
+      "https://www.tv8.com.tr/survivor/survivor-2025-45-bolum",
+      "TV8 HD"
+    );
+    assert.ok(!/^tv8\s*hd$/i.test(cleanedTitle), `Expected slug title instead of TV8 HD, got ${cleanedTitle}`);
+    assert.ok(cleanedTitle.toLowerCase().includes("survivor"));
+
+    const taxYerli = computeIptvTaxonomy({
+      title: "Prens 2. Sezon 1. Bölüm",
+      type: "series",
+      platform_brand: "BluTV",
+      source_website: "https://blutv.com",
+    });
+    assert.equal(taxYerli.originScope, "yerli");
+    assert.equal(taxYerli.mediaKind, "series");
+    assert.equal(taxYerli.iptvGroup, "Yerli Platform · BluTV");
+
+    const taxYabanci = computeIptvTaxonomy({
+      title: "Severance 2. Sezon 1. Bölüm",
+      type: "series",
+      platform_brand: "Apple TV+",
+      audio_lang: "altyazili",
+    });
+    assert.equal(taxYabanci.originScope, "yabanci");
+    assert.equal(taxYabanci.mediaKind, "series");
+    assert.equal(taxYabanci.iptvGroup, "Yabancı Platform · Apple TV+");
+
+    assert.equal(detectPlatformBrand("Prens", "https://cdn.example/p.m3u8", "D-Smart Go", "https://dsmartgo.com.tr"), "D-Smart Go");
+    assert.equal(detectPlatformBrand("Gassal", "https://cdn.example/g.m3u8", "Tabii", "https://tabii.com"), "Tabii");
+
+    const headers = getSmartStreamHeaders("https://cdns3.pilavyerplay.top/api/stream.php?v=xyz", "https://filmakinesi.net/");
+    assert.equal(headers.Referer, "https://cdns3.pilavyerplay.top/");
+    assert.equal(headers.Origin, "https://cdns3.pilavyerplay.top");
+
+    assert.equal(
+      isAudioOnlyOrSubVariantUrl("https://cdns3.pilavyerplay.top/api/stream.php?v=xyz&p=stream_a0"),
+      true
+    );
+    assert.equal(
+      isAudioOnlyOrSubVariantUrl("https://cdns3.pilavyerplay.top/api/stream.php?v=xyz"),
+      false
+    );
   });
 });

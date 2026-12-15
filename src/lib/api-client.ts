@@ -24,12 +24,20 @@ export interface OverviewResponse {
     hd: number;
     sd: number;
     liveTvActive?: number;
+    newsCount?: number;
     vodTotal?: number;
     vodMovies?: number;
     vodSeries?: number;
     vodFhd?: number;
     vodYesilcam?: number;
     vodTurkSinema?: number;
+    vodForeignSeries?: number;
+    vodDublaj?: number;
+    vodAltyazili?: number;
+    programCount?: number;
+    comedyProgramCount?: number;
+    vodYerliPlatforms?: number;
+    vodYabanciPlatforms?: number;
     excludedCount?: number;
     deletedAuditCount?: number;
     breakdownNote?: {
@@ -47,6 +55,9 @@ export interface OverviewResponse {
     totalQueries: number;
     journalMode?: string;
     sourceReliability?: any[];
+    healthScore?: number;
+    lastHealthCheckAt?: string | null;
+    lastHealthSummary?: any;
   };
   logs: Array<{
     id: number;
@@ -121,6 +132,11 @@ export interface StreamItem {
   source_website?: string | null;
   priority: number;
   geo_country?: string | null;
+  audio_lang?: string | null;
+  platform_brand?: string | null;
+  origin_scope?: "yerli" | "yabanci" | string | null;
+  media_kind?: string | null;
+  iptv_group?: string | null;
   channel_type?: string | null;
   release_year?: number | null;
   broadcaster?: string | null;
@@ -233,6 +249,7 @@ export const api = {
     onlyUnknown?: boolean;
     onlyM3u?: boolean;
     onlyLiveTv?: boolean;
+    onlyNews?: boolean;
     onlyVod?: boolean;
     onlyQuarantined?: boolean;
     limit?: number;
@@ -248,6 +265,7 @@ export const api = {
     if (params.onlyUnknown) sp.set("onlyUnknown", "1");
     if (params.onlyM3u) sp.set("onlyM3u", "1");
     if (params.onlyLiveTv) sp.set("onlyLiveTv", "1");
+    if (params.onlyNews) sp.set("onlyNews", "1");
     if (params.onlyVod) sp.set("onlyVod", "1");
     if (params.onlyQuarantined) sp.set("onlyQuarantined", "1");
     if (params.limit) sp.set("limit", String(params.limit));
@@ -376,6 +394,11 @@ export const api = {
     type?: string;
     platform?: string;
     broadcaster?: string;
+    seriesScope?: "all" | "foreign" | "turkish" | "platform" | "platform_and_foreign";
+    platformBrand?: string;
+    platformGroup?: "all" | "yerli_platforms" | "yabanci_platforms";
+    originScope?: "all" | "yerli" | "yabanci";
+    audioLang?: "all" | "dublaj" | "altyazili" | "yerli" | "orijinal";
     sort?: "quality" | "year_desc" | "year_asc" | "episode_asc" | "latest";
     cinemaGroup?: "yesilcam" | "turk_sinema" | "all_turkish" | "non_turkish";
     quality?: string;
@@ -388,6 +411,11 @@ export const api = {
     if (params.type) sp.set("type", params.type);
     if (params.platform) sp.set("platform", params.platform);
     if (params.broadcaster) sp.set("broadcaster", params.broadcaster);
+    if (params.seriesScope && params.seriesScope !== "all") sp.set("seriesScope", params.seriesScope);
+    if (params.platformBrand && params.platformBrand !== "all") sp.set("platformBrand", params.platformBrand);
+    if (params.platformGroup && params.platformGroup !== "all") sp.set("platformGroup", params.platformGroup);
+    if (params.originScope && params.originScope !== "all") sp.set("originScope", params.originScope);
+    if (params.audioLang && params.audioLang !== "all") sp.set("audioLang", params.audioLang);
     if (params.sort) sp.set("sort", params.sort);
     if (params.cinemaGroup) sp.set("cinemaGroup", params.cinemaGroup);
     if (params.quality) sp.set("quality", params.quality);
@@ -406,6 +434,155 @@ export const api = {
         errorMessage: "Film & Dizi akışları yüklenemedi",
       }
     );
+  },
+
+  async listTvPrograms(params: {
+    subFilter?: "all" | "comedy" | "reality" | "daytime";
+    q?: string;
+    limit?: number;
+    offset?: number;
+    forceRefresh?: boolean;
+  } = {}): Promise<{
+    ok: boolean;
+    streams: StreamItem[];
+    total: number;
+    totalFiltered: number;
+    comedyCount: number;
+    realityCount: number;
+    daytimeCount: number;
+  }> {
+    const sp = new URLSearchParams();
+    if (params.subFilter && params.subFilter !== "all") sp.set("subFilter", params.subFilter);
+    if (params.q) sp.set("q", params.q);
+    if (params.limit) sp.set("limit", String(params.limit));
+    if (params.offset) sp.set("offset", String(params.offset));
+    const qs = sp.toString();
+    return cachedJsonFetch(`/api/console/tv-programs${qs ? `?${qs}` : ""}`, {
+      ttlMs: 12000,
+      staleTtlMs: 40000,
+      priority: "high",
+      forceRefresh: params.forceRefresh,
+      errorMessage: "TV ve komedi programları yüklenemedi",
+    });
+  },
+
+  async resolveVodPosters(limit = 45): Promise<{
+    ok: boolean;
+    checked: number;
+    resolved: number;
+    failed: number;
+  }> {
+    const res = await fetch("/api/console/vod/resolve-posters", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ limit }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.ok) {
+      throw new Error(body.error || "Posterler çözümlenemedi");
+    }
+    invalidateApiCache([
+      "/api/console/vod",
+      "/api/console/tv-programs",
+      "/api/console/streams",
+      "/api/console/overview",
+    ]);
+    return body;
+  },
+
+  async listNewsStreams(params: {
+    subFilter?: "all" | "live" | "programs";
+    q?: string;
+    limit?: number;
+    offset?: number;
+    forceRefresh?: boolean;
+  } = {}): Promise<{
+    ok: boolean;
+    streams: StreamItem[];
+    total: number;
+    totalFiltered: number;
+    liveCount: number;
+    programCount: number;
+  }> {
+    const sp = new URLSearchParams();
+    if (params.subFilter) sp.set("subFilter", params.subFilter);
+    if (params.q) sp.set("q", params.q);
+    if (params.limit) sp.set("limit", String(params.limit));
+    if (params.offset) sp.set("offset", String(params.offset));
+    const qs = sp.toString();
+    return cachedJsonFetch(`/api/console/news${qs ? `?${qs}` : ""}`, {
+      ttlMs: 12000,
+      staleTtlMs: 40000,
+      priority: "high",
+      forceRefresh: params.forceRefresh,
+      errorMessage: "Haber akışları yüklenemedi",
+    });
+  },
+
+  async runNewsBot(): Promise<{
+    ok: boolean;
+    pagesScanned: number;
+    itemsDiscovered: number;
+    streamsAdded: number;
+    logs: string[];
+  }> {
+    const res = await fetch("/api/console/news/crawl", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.ok) {
+      throw new Error(body.error || "Haber botu çalıştırılamadı");
+    }
+    invalidateApiCache(["/api/console/news", "/api/console/overview", "/api/console/vod", "/api/console/streams"]);
+    return body;
+  },
+
+  async getMediaCrawlerPyStatus(forceRefresh = false): Promise<{
+    ok: boolean;
+    exists: boolean;
+    path: string;
+    lineCount: number;
+    sizeBytes: number;
+    archiveExists: boolean;
+    archiveFile: string;
+    archiveUpdatedAt: string | null;
+    archiveCount: number;
+    archivePreview: Array<{ platform: string; title: string; link: string; type: string }>;
+  }> {
+    return cachedJsonFetch("/api/console/media-crawler-py/status", {
+      ttlMs: 10000,
+      staleTtlMs: 30000,
+      priority: "normal",
+      forceRefresh,
+      errorMessage: "media_crawler.py durumu alınamadı",
+    });
+  },
+
+  async runMediaCrawlerPy(opts: { pages?: number; enqueue?: boolean } = {}): Promise<{
+    ok: boolean;
+    count: number;
+    enqueued: number;
+    items: Array<{ type: string; category: string; platform: string; audio_lang: string; title: string; link: string }>;
+    archiveFile: string;
+    message: string;
+  }> {
+    const res = await fetch("/api/console/media-crawler-py/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pages: opts.pages ?? 1, enqueue: opts.enqueue ?? true }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.ok) {
+      throw new Error(body.error || "media_crawler.py çalıştırılamadı");
+    }
+    invalidateApiCache([
+      "/api/console/media-crawler-py",
+      "/api/console/jobs",
+      "/api/console/overview",
+      "/api/console/vod",
+    ]);
+    return body;
   },
 
   async runVodWorker(batch = 12) {
@@ -509,7 +686,16 @@ export const api = {
       const err = await res.json().catch(() => ({ error: "Motor görevi başlatılamadı" }));
       throw new Error(err.error || "Motor görevi başlatılamadı");
     }
-    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/jobs", "/api/console/resources"]);
+    invalidateApiCache([
+      "/api/console/overview",
+      "/api/console/streams",
+      "/api/console/news",
+      "/api/console/tv-programs",
+      "/api/console/vod",
+      "/api/console/jobs",
+      "/api/console/resources",
+      "/api/console/core-engine/source",
+    ]);
     return res.json();
   },
 
@@ -736,11 +922,12 @@ export const api = {
     return data;
   },
 
-  async getCoreEngineSource(): Promise<any> {
+  async getCoreEngineSource(forceRefresh = false): Promise<any> {
     return cachedJsonFetch<any>("/api/console/core-engine/source", {
-      ttlMs: 120000,
-      staleTtlMs: 300000,
-      priority: "low",
+      ttlMs: 20000,
+      staleTtlMs: 60000,
+      priority: "normal",
+      forceRefresh,
       errorMessage: "Çekirdek motor kaynak dosyası yüklenemedi",
     });
   },
@@ -826,9 +1013,12 @@ export const api = {
   async getAutonomousStatus(forceRefresh = false): Promise<any> {
     return cachedJsonFetch<any>("/api/console/autonomous/status", {
       ttlMs: 8000,
-      staleTtlMs: 25000,
+      staleTtlMs: 120000,
       priority: "normal",
       forceRefresh,
+      retries: 4,
+      retryDelayMs: 800,
+      fallbackToStaleOnError: true,
       errorMessage: "Otonom motor durumu alınamadı",
     });
   },
@@ -935,22 +1125,39 @@ export const api = {
     return body;
   },
 
-  async processPendingWithAi(batch = 40): Promise<{
+  async processPendingWithAi(
+    batch = 45,
+    opts?: { drainAll?: boolean }
+  ): Promise<{
     ok: boolean;
-    summary: { checked: number; activated: number; markedDead: number; deferred: number };
+    summary: {
+      checked: number;
+      activated: number;
+      markedDead: number;
+      deferred: number;
+      remainingPending?: number;
+      providersUsed?: string[];
+    };
     remainingPending: number;
     remainingQueued: number;
+    providersUsed?: string[];
   }> {
     const res = await fetch("/api/console/ai/process-pending", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ batch }),
+      body: JSON.stringify({ batch, drainAll: Boolean(opts?.drainAll) }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok || !body.ok) {
       throw new Error(body.error || "Bekleyen akış doğrulaması başarısız oldu");
     }
-    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/jobs"]);
+    invalidateApiCache([
+      "/api/console/overview",
+      "/api/console/streams",
+      "/api/console/news",
+      "/api/console/vod",
+      "/api/console/jobs",
+    ]);
     return body;
   },
 

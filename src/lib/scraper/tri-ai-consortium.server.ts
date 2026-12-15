@@ -4,7 +4,15 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { cleanLegacyDiscoveryQueries, extractVodMetadata, getRawDb, withTransaction } from "../db";
 import { deduplicateLiveChannelsInDb, resolveChannelFromUrl } from "./channel-resolver";
-import { PURE_VOD_SQL_CONDITION, TURK_SINEMA_SQL_CONDITION, YESILCAM_SQL_CONDITION } from "../turkish-cinema-classifier";
+import {
+  FOREIGN_SERIES_SQL_CONDITION,
+  PURE_LIVE_TV_SQL_CONDITION,
+  PURE_NEWS_SQL_CONDITION,
+  PURE_VOD_SQL_CONDITION,
+  TURK_SINEMA_SQL_CONDITION,
+  YESILCAM_SQL_CONDITION,
+  isNewsStreamOrProgram,
+} from "../turkish-cinema-classifier";
 import {
   formatFriendlyGeminiError,
   isGeminiQuotaCoolingDown,
@@ -65,8 +73,10 @@ export interface ConsortiumSystemReport {
     totalStreams: number;
     activeStreams: number;
     liveTvActive: number;
+    newsCount: number;
     vodMovies: number;
     vodSeries: number;
+    vodForeignSeries: number;
     vodYesilcam: number;
     vodTurkSinema: number;
     vodFhd: number;
@@ -264,52 +274,98 @@ async function runChatGptAgent(stream: {
     },
   ];
 
-  const openAiKey = process.env.OPENAI_API_KEY;
-  if (openAiKey) {
+  const openAiKey = process.env.OPENAI_API_KEY?.trim();
+  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
+
+  const gptTargets = [
+    ...(openAiKey
+      ? [
+          {
+            endpoint: "https://api.openai.com/v1/chat/completions",
+            apiKey: openAiKey,
+            model: "gpt-5",
+            isOpenRouter: false,
+          },
+          {
+            endpoint: "https://api.openai.com/v1/chat/completions",
+            apiKey: openAiKey,
+            model: "gpt-5-mini",
+            isOpenRouter: false,
+          },
+        ]
+      : []),
+    ...(openRouterKey
+      ? [
+          {
+            endpoint: "https://openrouter.ai/api/v1/chat/completions",
+            apiKey: openRouterKey,
+            model: "openai/gpt-5",
+            isOpenRouter: true,
+          },
+          {
+            endpoint: "https://openrouter.ai/api/v1/chat/completions",
+            apiKey: openRouterKey,
+            model: "openrouter/auto",
+            isOpenRouter: true,
+          },
+        ]
+      : []),
+  ];
+
+  for (const target of gptTargets) {
     try {
-      const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${target.apiKey}`,
+      };
+      if (target.isOpenRouter) {
+        headers["HTTP-Referer"] = process.env.APP_URL || "https://core-stream-engine.local";
+        headers["X-Title"] = "Core Stream Engine";
+      }
+
+      const resp = await fetch(target.endpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${openAiKey}`,
-        },
+        signal: AbortSignal.timeout(9000),
+        headers,
         body: JSON.stringify({
-          model: "gpt-5",
+          model: target.model,
           messages: [
             {
               role: "system",
               content:
-                "Sen IPTV ve medya akış sınıflandırması yapan 2. Uzman Ajan: ChatGPT (GPT-5 Latest)'sin. Yayın başlığını temizle, gereksiz dosya uzantılarını (.m3u8, chunklist) sil. Türkiye kanalları ve Yeşilçam/Türk Sineması için doğru Türkçe ad ve kategori üret. JSON formatında 'title', 'category', 'type', 'quality', 'country', 'reasoning' döndür.",
+                "Sen IPTV ve medya akış sınıflandırması yapan 2. Uzman Ajan: ChatGPT'sin. Yayın başlığını temizle, gereksiz dosya uzantılarını (.m3u8, chunklist) sil. Türkiye kanalları ve Yeşilçam/Türk Sineması için doğru Türkçe ad ve kategori üret. Sadece JSON formatında 'title', 'category', 'type', 'quality', 'country', 'reasoning' döndür.",
             },
             {
               role: "user",
               content: `Başlık: ${stream.title}, URL: ${stream.stream_url}, Kaynak: ${stream.source}`,
             },
           ],
-          response_format: { type: "json_object" },
+          ...(target.isOpenRouter ? {} : { response_format: { type: "json_object" } }),
         }),
       });
 
       if (resp.ok) {
         const data = await resp.json();
-        const content = JSON.parse(data.choices?.[0]?.message?.content || "{}");
+        const raw = String(data.choices?.[0]?.message?.content || "{}");
+        const jsonMatch = raw.match(/\{[\s\S]*\}/);
+        const content = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
         const finalTitle = content.title || stream.title || "ChatGPT Çözümlendi";
         const finalCategory = content.category || "Diğer";
         return {
           agentName: "ChatGPT (GPT-5 Latest)",
-          modelId: "gpt-5-latest",
+          modelId: target.isOpenRouter ? `openrouter:${target.model}` : target.model,
           title: finalTitle,
           category: finalCategory,
           type: (["live_tv", "movie", "series", "radio"].includes(content.type) ? content.type : "live_tv") as any,
           quality: content.quality || "1080P",
           country: content.country || "TR",
           confidence: 0.96,
-          reasoning: content.reasoning || "GPT-5 Latest taksonomi ve semantik temizleme uygulandı.",
+          reasoning: content.reasoning || "ChatGPT taksonomi ve semantik temizleme uygulandı.",
           subAgents: buildSubAgents(finalTitle, finalCategory),
         };
       }
     } catch (err: any) {
-      console.warn("[ChatGPT GPT-5 Agent Error]:", err?.message);
+      console.warn(`[ChatGPT ${target.model} Agent Error]:`, err?.message);
     }
   }
 
@@ -391,11 +447,12 @@ async function runClaudeAgent(stream: {
     },
   ];
 
-  const anthropicKey = process.env.ANTHROPIC_API_KEY;
+  const anthropicKey = process.env.ANTHROPIC_API_KEY?.trim();
   if (anthropicKey) {
     try {
       const resp = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
+        signal: AbortSignal.timeout(9000),
         headers: {
           "Content-Type": "application/json",
           "x-api-key": anthropicKey,
@@ -440,6 +497,60 @@ Gerekli alanlar: title, category, type, quality, country, reasoning`,
       }
     } catch (err: any) {
       console.warn("[Claude Sonnet 5.5 Agent Error]:", err?.message);
+    }
+  } else {
+    const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
+    if (openRouterKey) {
+      for (const orModel of ["anthropic/claude-opus-5", "openai/gpt-5", "openrouter/auto"]) {
+        try {
+          const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            signal: AbortSignal.timeout(9000),
+            headers: {
+              Authorization: `Bearer ${openRouterKey}`,
+              "HTTP-Referer": process.env.APP_URL || "https://core-stream-engine.local",
+              "X-Title": "Core Stream Engine",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: orModel,
+              messages: [
+                {
+                  role: "user",
+                  content: `Sen 3. Uzman Ajan: Claude Bölgesel Denetçisisin. Şu IPTV/VOD akışını doğrula ve sadece JSON döndür:
+URL: ${stream.stream_url}
+Başlık: ${stream.title}
+Gerekli alanlar: title, category, type, quality, country, reasoning`,
+                },
+              ],
+            }),
+          });
+          if (resp.ok) {
+            const data = await resp.json();
+            const text = String(data.choices?.[0]?.message?.content || "{}");
+            const jsonMatch = text.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+              const content = JSON.parse(jsonMatch[0]);
+              const finalTitle = content.title || stream.title || "OpenRouter Çözümlendi";
+              const finalCategory = content.category || "Diğer";
+              return {
+                agentName: "Claude Sonnet 5.5",
+                modelId: `openrouter:${orModel}`,
+                title: finalTitle,
+                category: finalCategory,
+                type: (["live_tv", "movie", "series", "radio"].includes(content.type) ? content.type : "live_tv") as any,
+                quality: content.quality || "1080P",
+                country: content.country || "TR",
+                confidence: 0.96,
+                reasoning: content.reasoning || "OpenRouter üzerinden bölgesel denetim tamamlandı.",
+                subAgents: buildSubAgents(finalTitle, finalCategory),
+              };
+            }
+          }
+        } catch (err: any) {
+          console.warn(`[Claude OpenRouter ${orModel} Error]:`, err?.message);
+        }
+      }
     }
   }
 
@@ -636,11 +747,11 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
 
   if (repair) {
     const qClean = cleanLegacyDiscoveryQueries(db);
-    const dedup = deduplicateLiveChannelsInDb(3);
+    const dedup = deduplicateLiveChannelsInDb(5);
 
-    // Purge permanently dead streams (failed >= 3 or already flagged dead)
+    // Archive failed streams as inactive without deleting catalog records
     const purgedDeadInfo = db
-      .prepare(`DELETE FROM autonomous_streams WHERE status = 'dead' OR failure_count >= 3`)
+      .prepare(`UPDATE autonomous_streams SET status = 'inactive', is_active = 0 WHERE (status = 'dead' OR failure_count >= 3) AND status != 'inactive'`)
       .run();
 
     // Permanently delete ALL archive.org / Arşiv Sinema / placeholder rows
@@ -657,39 +768,73 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
       )
       .run();
 
-    // Backfill VOD release_year, broadcaster, season_number, episode_number
+    // Backfill VOD release_year, broadcaster, season_number, episode_number, audio_lang, platform_brand
+    // and route any misclassified news programs to type = 'news'
     const vodRows = db
       .prepare(
-        `SELECT id, title, stream_url, category, source, source_website
+        `SELECT id, title, type, stream_url, category, source, source_website, audio_lang, platform_brand
          FROM autonomous_streams
-         WHERE type IN ('movie', 'series')
-           AND (release_year IS NULL OR broadcaster IS NULL)
-         LIMIT 2500`
+         WHERE type IN ('movie', 'series', 'news')
+           AND (release_year IS NULL OR broadcaster IS NULL OR audio_lang IS NULL OR platform_brand IS NULL)
+         LIMIT 3000`
       )
       .all() as Array<{
       id: string;
       title: string;
+      type: string;
       stream_url: string;
       category: string | null;
       source: string | null;
       source_website: string | null;
+      audio_lang: string | null;
+      platform_brand: string | null;
     }>;
 
     let backfilled = 0;
     if (vodRows.length > 0) {
       const updVod = db.prepare(
         `UPDATE autonomous_streams
-         SET release_year = COALESCE(release_year, ?),
+         SET type = ?,
+             release_year = COALESCE(release_year, ?),
              broadcaster = COALESCE(broadcaster, ?),
              season_number = COALESCE(season_number, ?),
-             episode_number = COALESCE(episode_number, ?)
+             episode_number = COALESCE(episode_number, ?),
+             audio_lang = COALESCE(audio_lang, ?),
+             platform_brand = COALESCE(platform_brand, ?)
          WHERE id = ?`
       );
       withTransaction(db, () => {
         for (const row of vodRows) {
           const meta = extractVodMetadata(row.title, row.stream_url, row.category, row.source, row.source_website);
-          if (meta.releaseYear || meta.broadcaster || meta.seasonNumber || meta.episodeNumber) {
-            updVod.run(meta.releaseYear, meta.broadcaster, meta.seasonNumber, meta.episodeNumber, row.id);
+          const nextType = isNewsStreamOrProgram({
+            title: row.title,
+            type: row.type,
+            category: row.category,
+            stream_url: row.stream_url,
+            source: row.source,
+            source_website: row.source_website,
+          })
+            ? "news"
+            : row.type;
+          if (
+            nextType !== row.type ||
+            meta.releaseYear ||
+            meta.broadcaster ||
+            meta.seasonNumber ||
+            meta.episodeNumber ||
+            meta.audioLang ||
+            meta.platformBrand
+          ) {
+            updVod.run(
+              nextType,
+              meta.releaseYear,
+              meta.broadcaster,
+              meta.seasonNumber,
+              meta.episodeNumber,
+              meta.audioLang,
+              meta.platformBrand,
+              row.id
+            );
             backfilled++;
           }
         }
@@ -722,7 +867,8 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
       `SELECT
          count(*) as totalStreams,
          coalesce(sum(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) as activeStreams,
-         coalesce(sum(CASE WHEN status = 'active' AND type IN ('live', 'live_tv') THEN 1 ELSE 0 END), 0) as liveTvActive,
+         coalesce(sum(CASE WHEN ${PURE_LIVE_TV_SQL_CONDITION} THEN 1 ELSE 0 END), 0) as liveTvActive,
+         coalesce(sum(CASE WHEN ${PURE_NEWS_SQL_CONDITION} THEN 1 ELSE 0 END), 0) as newsCount,
          coalesce(sum(CASE WHEN status = 'quarantined' THEN 1 ELSE 0 END), 0) as quarantinedStreams,
          coalesce(sum(CASE WHEN status IN ('dead', 'inactive') OR failure_count >= 3 THEN 1 ELSE 0 END), 0) as deadStreams,
          coalesce(sum(CASE WHEN lower(stream_url) LIKE '%archive.org%' OR lower(coalesce(source, '')) LIKE '%arşiv sinema%' THEN 1 ELSE 0 END), 0) as archiveOrgActive,
@@ -736,6 +882,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
       `SELECT
          coalesce(sum(CASE WHEN type = 'movie' THEN 1 ELSE 0 END), 0) as vodMovies,
          coalesce(sum(CASE WHEN type = 'series' THEN 1 ELSE 0 END), 0) as vodSeries,
+         coalesce(sum(CASE WHEN (${FOREIGN_SERIES_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodForeignSeries,
          coalesce(sum(CASE WHEN (${YESILCAM_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodYesilcam,
          coalesce(sum(CASE WHEN (${TURK_SINEMA_SQL_CONDITION}) THEN 1 ELSE 0 END), 0) as vodTurkSinema,
          coalesce(sum(CASE WHEN upper(coalesce(quality_tier,'')) IN ('4K', '1080P', 'FHD') OR resolution LIKE '%1080%' THEN 1 ELSE 0 END), 0) as vodFhd,
@@ -782,8 +929,10 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
     totalStreams: Number(counts?.totalStreams || 0),
     activeStreams: Number(counts?.activeStreams || 0),
     liveTvActive: Number(counts?.liveTvActive || 0),
+    newsCount: Number(counts?.newsCount || 0),
     vodMovies: Number(vodCounts?.vodMovies || 0),
     vodSeries: Number(vodCounts?.vodSeries || 0),
+    vodForeignSeries: Number(vodCounts?.vodForeignSeries || 0),
     vodYesilcam: Number(vodCounts?.vodYesilcam || 0),
     vodTurkSinema: Number(vodCounts?.vodTurkSinema || 0),
     vodFhd: Number(vodCounts?.vodFhd || 0),
@@ -809,9 +958,10 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
   if (diagnostics.vodYesilcam === 0 || diagnostics.vodTurkSinema === 0) healthScore -= 10;
   healthScore = Math.max(45, Math.min(100, healthScore));
 
+  const openRouterConfigured = Boolean(process.env.OPENROUTER_API_KEY?.trim());
   const geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const claudeConfigured = Boolean(process.env.ANTHROPIC_API_KEY?.trim());
-  const gptConfigured = Boolean(process.env.OPENAI_API_KEY?.trim());
+  const claudeConfigured = Boolean(process.env.ANTHROPIC_API_KEY?.trim()) || openRouterConfigured;
+  const gptConfigured = Boolean(process.env.OPENAI_API_KEY?.trim()) || openRouterConfigured;
 
   const masterAgents: ConsortiumMasterAgentAudit[] = [
     {
@@ -959,8 +1109,30 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
     `• Kuyruk: ${diagnostics.queuedJobs} Bekleyen, ${diagnostics.doneJobs} Tamamlanan\n` +
     `• Konsorsiyum: Gemini 4 Hydrogen + Claude Sonnet 5.5 + ChatGPT GPT-5 Latest (9 Alt Ajan Aktif)`;
 
+  const generatedAt = new Date().toISOString();
+  try {
+    db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES (?, ?, ?)").run(
+      "last_health_summary",
+      JSON.stringify({
+        healthScore,
+        checked: diagnostics.activeStreams,
+        liveTvActive: diagnostics.liveTvActive,
+        newsCount: diagnostics.newsCount,
+        vodMovies: diagnostics.vodMovies,
+        vodSeries: diagnostics.vodSeries,
+        vodForeignSeries: diagnostics.vodForeignSeries,
+        vodYesilcam: diagnostics.vodYesilcam,
+        vodTurkSinema: diagnostics.vodTurkSinema,
+        quarantined: diagnostics.quarantinedStreams,
+        updatedAt: generatedAt,
+        message: `Konsorsiyum Denetimi: Sağlık %${healthScore} (${diagnostics.liveTvActive} Canlı TV, ${diagnostics.newsCount} Haber, ${diagnostics.vodMovies} Film, ${diagnostics.vodSeries} Dizi)`,
+      }),
+      generatedAt
+    );
+  } catch {}
+
   return {
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     healthScore,
     repairExecuted: repair,
     diagnostics,

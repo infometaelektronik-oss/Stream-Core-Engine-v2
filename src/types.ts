@@ -21,5 +21,11 @@ export interface StreamItem {
   priority?: number;
   geo_country?: string | null;
   channel_type?: string | null;
+  audio_lang?: "dublaj" | "altyazili" | "yerli" | "orijinal" | string | null;
+  platform_brand?: string | null;
+  release_year?: number | null;
+  broadcaster?: string | null;
+  season_number?: number | null;
+  episode_number?: number | null;
   [key: string]: any;
 }

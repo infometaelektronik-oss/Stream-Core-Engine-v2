@@ -78,6 +78,8 @@ export function AiProcessesTab({
   const [resolvingAlgo, setResolvingAlgo] = useState(false);
   const [resolvingGemini, setResolvingGemini] = useState(false);
   const [processingPending, setProcessingPending] = useState(false);
+  const [drainingProgress, setDrainingProgress] = useState<string | null>(null);
+  const stopDrainRef = React.useRef(false);
   const [savingRoles, setSavingRoles] = useState(false);
   const [roles, setRoles] = useState<AiRoleEntry[]>([]);
   const [providers, setProviders] = useState<ProviderAvailabilityEntry[]>([]);
@@ -150,13 +152,37 @@ export function AiProcessesTab({
     }
   };
 
-  const handleProcessPendingNow = async () => {
+  const handleProcessPendingNow = async (drainAll = false) => {
+    stopDrainRef.current = false;
     setProcessingPending(true);
+    setDrainingProgress(drainAll ? "Paralel AI ajanları kuyruğu sıfırlıyor..." : null);
+    let totalChecked = 0;
+    let totalActivated = 0;
+    let totalDead = 0;
+    let remaining = Number(overview?.streams?.pending || 0);
+    const usedProviders = new Set<string>();
+
     try {
-      const res = await api.processPendingWithAi(45);
-      const s = res.summary;
+      const maxLoops = drainAll ? 25 : 1;
+      for (let i = 0; i < maxLoops; i++) {
+        if (stopDrainRef.current) break;
+        const res = await api.processPendingWithAi(drainAll ? 150 : 60, { drainAll });
+        const s = res.summary;
+        totalChecked += s.checked;
+        totalActivated += s.activated;
+        totalDead += s.markedDead;
+        remaining = res.remainingPending;
+        for (const p of res.providersUsed || s.providersUsed || []) usedProviders.add(p);
+
+        setDrainingProgress(
+          `Tarandı: ${totalChecked} · Aktif: ${totalActivated} · Temizlenen: ${totalDead} · Kalan: ${remaining} · Erteleme: 0`
+        );
+        if (!drainAll || remaining === 0 || s.checked === 0) break;
+      }
+
+      const provNote = usedProviders.size > 0 ? ` [${Array.from(usedProviders).join(", ")}]` : "";
       showToast(
-        `Bekleyen AI Doğrulama: ${s.checked} tarandı → ${s.activated} aktif edildi, ${s.markedDead} silindi (kalan bekleyen: ${res.remainingPending}).`,
+        `Paralel AI Doğrulama${provNote}: ${totalChecked} tarandı → ${totalActivated} aktif edildi, ${totalDead} temizlendi (kalan bekleyen: ${remaining}, erteleme: 0).`,
         "ok"
       );
       onRefresh();
@@ -164,6 +190,7 @@ export function AiProcessesTab({
       showToast(err?.message || "Bekleyen doğrulama çalıştırılamadı", "err");
     } finally {
       setProcessingPending(false);
+      setDrainingProgress(null);
     }
   };
 
@@ -305,12 +332,12 @@ export function AiProcessesTab({
         </div>
       </section>
 
-      {/* Zero-Wait Pending & Queue Processing Bar */}
+      {/* Zero-Wait Parallel Pending Queue Drain Bar */}
       <section className="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4 border border-white/12">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <CheckCheck className="w-4 h-4 text-emerald-400" />
-            <h3 className="text-sm font-bold text-white">Sıfır Bekleme Kuyruk &amp; Tek-Tek AI Doğrulama Kapısı</h3>
+            <h3 className="text-sm font-bold text-white">Paralel Çoklu AI Doğrulama &amp; Sıfır Erteleme Kapısı</h3>
             <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 tabular-nums">
               Bekleyen: {Number(overview?.streams?.pending || 0).toLocaleString("tr-TR")}
             </span>
@@ -319,19 +346,34 @@ export function AiProcessesTab({
             </span>
           </div>
           <p className="text-xs text-slate-300 max-w-3xl">
-            Yeni yakalanan yayınlar bekleyen havuzunda tutulmaz; önce oynatılabilirlik testi + ilgili yapay zeka modeli onayından geçirilir. Kalan bekleyenler arka planda her 25 saniyede otomatik eritilir.
+            {drainingProgress
+              ? drainingProgress
+              : "Tüm aktif AI sağlayıcıları (Gemini, ChatGPT, OpenRouter, DeepSeek) aynı anda paralel çalışarak erteleme (deferral) yapmadan bekleyen yayınları tek hamlede doğrular ve kuyruğu sıfırlar."}
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={processingPending}
-          onClick={handleProcessPendingNow}
-          className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 transition-all disabled:opacity-50 whitespace-nowrap"
-        >
-          {processingPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
-          <span>Bekleyenleri Hemen AI ile Doğrula (45)</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {processingPending && (
+            <button
+              type="button"
+              onClick={() => {
+                stopDrainRef.current = true;
+              }}
+              className="px-3 py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 text-xs font-bold whitespace-nowrap"
+            >
+              Durdur
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={processingPending}
+            onClick={() => void handleProcessPendingNow(true)}
+            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 transition-all disabled:opacity-50 whitespace-nowrap"
+          >
+            {processingPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+            <span>Bekleyenleri Tüm AI ile Sıfırla</span>
+          </button>
+        </div>
       </section>
 
       {/* 6-Role Multi-AI Assignment Matrix (Gemini, Claude, ChatGPT GPT-5, OpenRouter, DeepSeek, Grok + Local Fallback) */}
@@ -340,10 +382,10 @@ export function AiProcessesTab({
           <div>
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <BrainCircuit className="w-4 h-4 text-indigo-400" />
-              <span>6 Görevli Çoklu Yapay Zeka Atama Matrisi</span>
+              <span>12 Görevli Çoklu Yapay Zeka Atama Matrisi</span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Toplam katalog, aktif yayınlar, kuyruk işleri, bekleyen onayı, forum doğrulama ve TV-Bro Playwright için ayrı model atayın. API anahtarları yalnızca sunucu ortam değişkenlerinden (.env) okunur; anahtarsız veya kotalı sağlayıcıda yerel AI yedek motoru devreye girer.
+              OpenRouter, Gemini, ChatGPT ve DeepSeek içindeki tüm modeller 12 ayrı göreve bölünmüştür: katalog denetimi, aktif koruma, kuyruk triyajı, bekleyen onayı, forum süzgeci, TV-Bro tarayıcı, film-dizi sınıflandırma, keşif planlama, ölü yayın teşhisi, EPG eşleme, M3U paket cerrahisi ve kalite kalkanı.
             </p>
           </div>
           <button
@@ -382,7 +424,7 @@ export function AiProcessesTab({
           </div>
         )}
 
-        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
           {roles.map((role) => {
             const selectedProviderMeta = providers.find((p) => p.provider === role.primaryProvider);
             const models = selectedProviderMeta?.availableModels || [];
@@ -454,6 +496,11 @@ export function AiProcessesTab({
                       ? `Çalışan: ${stat.lastProvider}:${stat.lastModel}${stat.lastSummary ? ` · ${stat.lastSummary}` : ""}`
                       : `Yedek: ${role.fallbackChain.join(" → ")}`}
                   </div>
+                  {(role as any).skillFile && (
+                    <div className="text-[10px] text-emerald-300/80 truncate">
+                      Skill: {(role as any).skillFile} {(role as any).skillLoaded ? "✓" : ""}
+                    </div>
+                  )}
                 </div>
               </div>
             );

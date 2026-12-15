@@ -11,19 +11,15 @@ import {
   LayoutGrid,
   List,
   RefreshCw,
+  ImagePlus,
 } from "lucide-react";
 import { api, type StreamItem } from "../lib/api-client";
+import { StreamPoster } from "./StreamPoster";
 
 interface Props {
   onPreview: (stream: StreamItem) => void;
   showToast: (msg: string, type?: "ok" | "err") => void;
 }
-
-const FALLBACK_POSTER =
-  "data:image/svg+xml;utf8," +
-  encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600" viewBox="0 0 400 600"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#020617"/></linearGradient></defs><rect width="400" height="600" fill="url(#g)"/><circle cx="200" cy="270" r="46" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-opacity="0.5" stroke-width="2"/><polygon points="188,248 228,270 188,292" fill="#10b981"/><text x="200" y="360" fill="#94a3b8" font-family="monospace" font-size="14" text-anchor="middle">TÜRK SİNEMASI</text></svg>'
-  );
 
 export function TurkishCinemaTab({ onPreview, showToast }: Props) {
   const [subTab, setSubTab] = useState<"yesilcam" | "turk_sinema">("yesilcam");
@@ -36,15 +32,19 @@ export function TurkishCinemaTab({ onPreview, showToast }: Props) {
   const [sortOrder, setSortOrder] = useState<"quality" | "year_desc" | "year_asc">("quality");
   const [q, setQ] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
+  const [runningScan, setRunningScan] = useState(false);
+  const [resolvingPosters, setResolvingPosters] = useState(false);
+  const [autoSwitched, setAutoSwitched] = useState(false);
 
-  const loadCinemaData = async (forceRefresh = false) => {
+  const loadCinemaData = async (forceRefresh = false, overrideSubTab?: "yesilcam" | "turk_sinema") => {
+    const activeTab = overrideSubTab || subTab;
     setLoading(true);
     try {
       const [ovData, strData] = await Promise.all([
         api.getVodOverview(forceRefresh),
         api.listVodStreams({
           type: "movie",
-          cinemaGroup: subTab,
+          cinemaGroup: activeTab,
           quality: qualityFilter !== "all" ? qualityFilter : undefined,
           sort: sortOrder,
           q: q || undefined,
@@ -54,6 +54,30 @@ export function TurkishCinemaTab({ onPreview, showToast }: Props) {
         }),
       ]);
       setOverview(ovData);
+      if (
+        !autoSwitched &&
+        !overrideSubTab &&
+        activeTab === "yesilcam" &&
+        (ovData?.totalYesilcam ?? 0) === 0 &&
+        (ovData?.totalTurkSinema ?? 0) > 0
+      ) {
+        setAutoSwitched(true);
+        setSubTab("turk_sinema");
+        const nextStr = await api.listVodStreams({
+          type: "movie",
+          cinemaGroup: "turk_sinema",
+          quality: qualityFilter !== "all" ? qualityFilter : undefined,
+          sort: sortOrder,
+          q: q || undefined,
+          limit: 500,
+          offset: 0,
+          forceRefresh,
+        });
+        const nextLoaded = nextStr.streams || [];
+        setStreams(nextLoaded);
+        setTotalCount(nextStr.total ?? nextLoaded.length);
+        return;
+      }
       const loaded = strData.streams || [];
       setStreams(loaded);
       setTotalCount(strData.total ?? loaded.length);
@@ -61,6 +85,39 @@ export function TurkishCinemaTab({ onPreview, showToast }: Props) {
       showToast(err.message, "err");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleScanTurkishCinema = async () => {
+    setRunningScan(true);
+    try {
+      const crawlRes = await api.runTurkishMediaCrawler(3);
+      const workerRes = await api.runVodWorker(16).catch(() => null);
+      showToast(
+        `Türk Sineması & Yeşilçam tarandı: ${crawlRes.result?.itemsDiscovered || 0} içerik keşfedildi, ${(crawlRes.result?.streamsAdded || 0) + (workerRes?.result?.streamsFound || 0)} akış eklendi.`,
+        "ok"
+      );
+      await loadCinemaData(true);
+    } catch (err: any) {
+      showToast(err.message || "Türk Sineması taraması başlatılamadı", "err");
+    } finally {
+      setRunningScan(false);
+    }
+  };
+
+  const handleResolvePosters = async () => {
+    setResolvingPosters(true);
+    try {
+      const res = await api.resolveVodPosters(50);
+      showToast(
+        `Afişler güncellendi: ${res.checked} film kontrol edildi, ${res.resolved} özgün poster eşlendi.`,
+        "ok"
+      );
+      await loadCinemaData(true);
+    } catch (err: any) {
+      showToast(err.message || "Poster çözümleme hatası", "err");
+    } finally {
+      setResolvingPosters(false);
     }
   };
 
@@ -188,13 +245,35 @@ export function TurkishCinemaTab({ onPreview, showToast }: Props) {
           </div>
         </div>
 
-        <button
-          onClick={() => loadCinemaData(true)}
-          className="px-3.5 py-2 rounded-xl bg-slate-900/75 hover:bg-indigo-950/60 text-slate-200 border border-indigo-400/25 text-xs font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98]"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-blue-400" : ""}`} />
-          <span>Yenile</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleScanTurkishCinema}
+            disabled={runningScan}
+            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-2 transition-all disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {runningScan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            <span>{runningScan ? "Arşiv Taranıyor…" : "Yeşilçam & Türk Sineması Tara"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResolvePosters}
+            disabled={resolvingPosters}
+            className="px-3.5 py-2 rounded-xl border border-indigo-400/30 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-xs font-bold inline-flex items-center gap-1.5 transition-all disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {resolvingPosters ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImagePlus className="w-3.5 h-3.5" />}
+            <span>{resolvingPosters ? "Afişler Çözülüyor…" : "Posterleri Çöz"}</span>
+          </button>
+
+          <button
+            onClick={() => loadCinemaData(true)}
+            className="px-3.5 py-2 rounded-xl bg-slate-900/75 hover:bg-indigo-950/60 text-slate-200 border border-indigo-400/25 text-xs font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-blue-400" : ""}`} />
+            <span>Yenile</span>
+          </button>
+        </div>
       </div>
 
       {/* Sub-Tabs + Search + Quality + Year Sort + View Switcher */}
@@ -298,25 +377,19 @@ export function TurkishCinemaTab({ onPreview, showToast }: Props) {
         </div>
       ) : viewMode === "grid" ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-          {streams.map((s) => {
-            const poster = s.poster_image_url || FALLBACK_POSTER;
-            return (
-              <div
-                key={s.id}
-                onClick={() => onPreview(s)}
-                className="group relative rounded-2xl overflow-hidden bg-black/60 backdrop-blur-md border border-white/10 hover:border-amber-500/40 transition-all duration-300 hover:shadow-xl hover:shadow-amber-950/25 cursor-pointer flex flex-col"
-              >
-                <div className="relative aspect-[2/3] w-full overflow-hidden bg-black/75">
-                  <img
-                    src={poster}
-                    alt={s.title}
-                    onError={(e) => {
-                      const img = e.currentTarget;
-                      if (img.src !== FALLBACK_POSTER) img.src = FALLBACK_POSTER;
-                    }}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
-                    loading="lazy"
-                  />
+          {streams.map((s) => (
+            <div
+              key={s.id}
+              onClick={() => onPreview(s)}
+              className="group relative rounded-2xl overflow-hidden bg-black/60 backdrop-blur-md border border-white/10 hover:border-amber-500/40 transition-all duration-300 hover:shadow-xl hover:shadow-amber-950/25 cursor-pointer flex flex-col"
+            >
+              <div className="relative aspect-[2/3] w-full overflow-hidden bg-black/75">
+                <StreamPoster
+                  src={s.poster_image_url}
+                  alt={s.title}
+                  variant="movie"
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
+                />
                   <div className="absolute inset-0 bg-gradient-to-t from-black via-black/30 to-transparent opacity-80 group-hover:opacity-60 transition-opacity" />
 
                   <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
@@ -356,7 +429,13 @@ export function TurkishCinemaTab({ onPreview, showToast }: Props) {
                       {s.title}
                     </h4>
                     <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">
-                      {s.category || (subTab === "yesilcam" ? "Yeşilçam Klasiği" : "Türk Sineması")}
+                      {[
+                        s.category || (subTab === "yesilcam" ? "Yeşilçam Klasiği" : "Türk Sineması"),
+                        "Yerli",
+                        s.release_year || null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </p>
                   </div>
 
@@ -364,10 +443,9 @@ export function TurkishCinemaTab({ onPreview, showToast }: Props) {
                     <span className="truncate max-w-[90px]">{s.source || "Yerli Sinema Motoru"}</span>
                     <span className="text-amber-400/90 font-medium group-hover:underline">Hemen İzle</span>
                   </div>
-                </div>
               </div>
-            );
-          })}
+            </div>
+          ))}
         </div>
       ) : (
         <div className="rounded-2xl border border-white/12 overflow-hidden bg-black/55 backdrop-blur-md shadow-md">
@@ -390,15 +468,9 @@ export function TurkishCinemaTab({ onPreview, showToast }: Props) {
                   <tr key={s.id} className="hover:bg-white/[0.03] transition-colors">
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-3 max-w-md">
-                        <img
-                          src={s.poster_image_url || FALLBACK_POSTER}
-                          alt={s.title}
-                          onError={(e) => {
-                            const img = e.currentTarget;
-                            if (img.src !== FALLBACK_POSTER) img.src = FALLBACK_POSTER;
-                          }}
-                          className="w-8 h-12 object-cover rounded-md bg-slate-950 shrink-0 border border-white/10"
-                        />
+                        <div className="w-8 h-12 rounded-md overflow-hidden bg-slate-950 shrink-0 border border-white/10">
+                          <StreamPoster src={s.poster_image_url} alt={s.title} variant="movie" />
+                        </div>
                         <div className="min-w-0">
                           <div className="font-semibold text-slate-100 truncate" title={s.title}>
                             {s.title}

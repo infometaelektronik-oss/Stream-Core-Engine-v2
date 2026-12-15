@@ -86,7 +86,7 @@ export async function fetchViaDoH(
   }
 
   const reqHeaders: Record<string, string> = {
-    ...profileHeaders(profile, { referer: opts.referer, kind: opts.kind }),
+    ...profileHeaders(profile, { referer: opts.referer, kind: opts.kind, targetUrl, method: opts.method }),
     ...(opts.extraHeaders ?? {}),
     Host: parsed.host,
   };
@@ -410,7 +410,15 @@ export async function smartFetch(url: string, opts: SmartOptions = {}): Promise<
     const proxy = shouldUseProxy ? pickProxy(proxies, opts.country, usedProxies) : null;
     if (proxy) usedProxies.push(proxy.id);
 
-    const profile = randomProfile(i === attempts - 1 && opts.kind === "media" ? "player" : undefined);
+    const hasExplicitUa = Boolean(opts.extraHeaders?.["User-Agent"] || opts.extraHeaders?.["user-agent"]);
+    const requiresBrowserUa = hasExplicitUa || /fastplay\.|setplay\.|hdfilmcehennemi|\.cfd\//i.test(url);
+    const profile = randomProfile(
+      requiresBrowserUa
+        ? "desktop"
+        : i === attempts - 1 && opts.kind === "media"
+        ? "player"
+        : undefined
+    );
     let res = await rawFetch(url, {
       ...opts,
       profile,

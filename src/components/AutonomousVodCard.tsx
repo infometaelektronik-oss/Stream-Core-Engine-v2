@@ -101,6 +101,7 @@ export function AutonomousVodCard({
   useEffect(() => {
     void fetchStatus(false);
     const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void fetchStatus(true);
     }, 15000);
     return () => clearInterval(id);

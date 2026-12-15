@@ -179,25 +179,11 @@ export async function generateAutonomousDiscoveryQueries(opts: {
   count?: number;
 }): Promise<Array<{ engine: string; query: string; reasoning: string }>> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY tanımlı değil. Yapay zeka destekli keşif sorgusu üretebilmek için sunucu ortamında GEMINI_API_KEY ayarlanmalıdır.");
-  }
-
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      timeout: 15000,
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
-
   const count = Math.min(Math.max(opts.count || 6, 1), 12);
   const focus = opts.focus || "all";
   const recent = (opts.existingQueries || []).slice(-15);
 
-  const prompt = `Sen Core Stream Engine otonom IPTV keşif sistemi için çalışan Gemini 4 Hydrogen motorusun.
+  const prompt = `Sen Core Stream Engine otonom IPTV keşif sistemi için çalışan keşif planlama motorusun.
 DuckDuckGo, GitHub, archive.org veya iptv-org KULLANMADAN çalışacak ${count} adet yeni, benzersiz Türk Canlı TV, yerli dizi (1. bölümden son bölüme), Yeşilçam (1950-1989) ve Güncel Türk Sineması (1990-2026) keşif hedefi/sorgusu üret.
 
 Odak Alanı: ${focus}
@@ -209,14 +195,69 @@ Sadece şu engine değerlerinden birini seç:
 - "official_tr" (TRT, ATV, Show TV, Star TV, Kanal D, NOW, DaionCDN ulusal yayın akışları için)
 - "vod_portals" (FullHDFilmİzlesene, İnFilmİzle, FilmMakinesi, PuhuTV, TRDiziİzle açık sinema ve dizi katalogları için)
 - "cdn_scanner" (Doğrudan Türk yayıncı canlı yayın / HLS düğüm keşfi için)
-- "gemini_ai" (Google Search & URL Context destekli otonom Türkçe medya keşfi için)
+- "gemini_ai" (Otonom Türkçe medya keşfi için)
 
-Her kayıt için JSON döndür:
-[{"engine": "...", "query": "...", "reasoning": "..."}]`;
+JSON döndür: {"queries": [{"engine": "...", "query": "...", "reasoning": "..."}]}`;
 
-  if (isGeminiQuotaCoolingDown("general")) {
-    throw new Error(formatFriendlyGeminiError({ status: 429 }));
+  const allowedEngines = new Set([
+    "gemini_ai",
+    "ddizi",
+    "dizipal",
+    "official_tr",
+    "vod_portals",
+    "cdn_scanner",
+  ]);
+
+  const normalizeItems = (
+    items: Array<{ engine?: string; query?: string; reasoning?: string }>,
+    defaultReason: string
+  ) =>
+    items
+      .filter((item) => item && typeof item.query === "string" && item.query.trim().length > 2)
+      .filter((item) => !/(archive\.org|github|iptv-org|duckduckgo|inurl:)/i.test(item.query!))
+      .map((item) => ({
+        engine: item.engine && allowedEngines.has(item.engine) ? item.engine : "vod_portals",
+        query: item.query!.trim(),
+        reasoning: item.reasoning || defaultReason,
+      }));
+
+  const runDiscoveryPlannerFallback = async (): Promise<
+    Array<{ engine: string; query: string; reasoning: string }>
+  > => {
+    const { runRoleStructuredTask } = await import("./ai-router.server");
+    const res = await runRoleStructuredTask<{
+      queries?: Array<{ engine?: string; query?: string; reasoning?: string }>;
+    }>(
+      "discovery_planner",
+      "Sen Otonom Keşif ve Sorgu Planlayıcı Ajanısın. Verilen odak alanına göre yeni Türkçe dizi, sinema ve canlı TV keşif sorguları üret.",
+      prompt,
+      () => ({ queries: [] })
+    );
+    const items = Array.isArray(res.data?.queries) ? res.data.queries : [];
+    const cleaned = normalizeItems(items, `${res.provider}:${res.model} otonom önerisi`);
+    if (cleaned.length > 0) return cleaned;
+    return [];
+  };
+
+  if (!apiKey || isGeminiQuotaCoolingDown("general")) {
+    const viaRouter = await runDiscoveryPlannerFallback();
+    if (viaRouter.length > 0) return viaRouter;
+    throw new Error(
+      !apiKey
+        ? "GEMINI_API_KEY tanımlı değil ve alternatif OpenRouter/OpenAI keşif planlayıcısı yanıt vermedi."
+        : formatFriendlyGeminiError({ status: 429 })
+    );
   }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      timeout: 15000,
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
 
   let response;
   try {
@@ -249,32 +290,24 @@ Her kayıt için JSON döndür:
     if (isQuotaOrRateLimitError(err)) {
       tripGeminiCooldown("general", err);
     }
+    const viaRouter = await runDiscoveryPlannerFallback();
+    if (viaRouter.length > 0) return viaRouter;
     throw new Error(formatFriendlyGeminiError(err));
   }
 
   const text = (response.text ?? "").trim();
   if (!text) {
+    const viaRouter = await runDiscoveryPlannerFallback();
+    if (viaRouter.length > 0) return viaRouter;
     throw new Error("Gemini 4 Hydrogen boş yanıt döndürdü.");
   }
 
-  const parsed = JSON.parse(text) as Array<{ engine: string; query: string; reasoning: string }>;
-  const allowedEngines = new Set([
-    "gemini_ai",
-    "ddizi",
-    "dizipal",
-    "official_tr",
-    "vod_portals",
-    "cdn_scanner",
-  ]);
+  const parsedRaw = JSON.parse(text) as
+    | Array<{ engine: string; query: string; reasoning: string }>
+    | { queries?: Array<{ engine: string; query: string; reasoning: string }> };
+  const parsed = Array.isArray(parsedRaw) ? parsedRaw : parsedRaw.queries || [];
 
-  return parsed
-    .filter((item) => item && typeof item.query === "string" && item.query.trim().length > 2)
-    .filter((item) => !/(archive\.org|github|iptv-org|duckduckgo|inurl:)/i.test(item.query))
-    .map((item) => ({
-      engine: allowedEngines.has(item.engine) ? item.engine : "gemini_ai",
-      query: item.query.trim(),
-      reasoning: item.reasoning || "Gemini 4 Hydrogen otonom önerisi",
-    }));
+  return normalizeItems(parsed, "Gemini 4 Hydrogen otonom önerisi");
 }
 
 /**

@@ -464,6 +464,24 @@ export function deduplicateLiveChannelsInDb(maxMirrorsPerChannel = 3): {
     return 1;
   };
 
+  const genericKeys = new Set([
+    "bilinmeyen",
+    "unknown",
+    "untitled",
+    "stream",
+    "channel",
+    "kanal",
+    "github",
+    "iptv",
+    "m3u",
+    "m3u8",
+    "test",
+    "live",
+    "canli",
+    "yayin",
+    "video",
+  ]);
+
   const getGroupKey = (r: (typeof rows)[0]): string => {
     const raw = (r.title || "")
       .toLowerCase()
@@ -471,8 +489,10 @@ export function deduplicateLiveChannelsInDb(maxMirrorsPerChannel = 3): {
       .replace(/\b(hd|fhd|uhd|4k|sd|1080p|720p|480p|canlı|canli|izle|resmi|official|tr|tv|yedek\s*\d*)\b/g, " ")
       .replace(/[^a-z0-9ğüşıöç]+/g, "")
       .trim();
-    if (raw.length >= 2) return raw;
-    return (r.normalized_title || r.failover_group || r.id).toLowerCase();
+    if (raw.length >= 4 && !genericKeys.has(raw)) {
+      return `${raw}:${(r.geo_country || "").toLowerCase()}`;
+    }
+    return `unique_${r.id}`;
   };
 
   const groups = new Map<string, typeof rows>();
@@ -483,7 +503,7 @@ export function deduplicateLiveChannelsInDb(maxMirrorsPerChannel = 3): {
     groups.set(key, list);
   }
 
-  const toDeleteIds: string[] = [];
+  const toDeactivateIds: string[] = [];
   const toAssignGroup: Array<{ id: string; group: string }> = [];
   const topCollapsedGroups: Array<{ group: string; before: number; after: number }> = [];
   let kept = 0;
@@ -532,7 +552,7 @@ export function deduplicateLiveChannelsInDb(maxMirrorsPerChannel = 3): {
     const selectedIds = new Set(selected.map((s) => s.id));
     kept += selected.length;
 
-    const canonicalGroup = key;
+    const canonicalGroup = key.split(":")[0] || key;
     for (const item of selected) {
       if (!item.failover_group) {
         toAssignGroup.push({ id: item.id, group: canonicalGroup });
@@ -542,7 +562,7 @@ export function deduplicateLiveChannelsInDb(maxMirrorsPerChannel = 3): {
     let removedFromGroup = 0;
     for (const item of sorted) {
       if (!selectedIds.has(item.id)) {
-        toDeleteIds.push(item.id);
+        toDeactivateIds.push(item.id);
         removedFromGroup++;
       }
     }
@@ -556,12 +576,14 @@ export function deduplicateLiveChannelsInDb(maxMirrorsPerChannel = 3): {
     }
   }
 
-  if (toDeleteIds.length > 0 || toAssignGroup.length > 0) {
-    const deleteStmt = db.prepare("DELETE FROM autonomous_streams WHERE id = ?");
+  if (toDeactivateIds.length > 0 || toAssignGroup.length > 0) {
+    const deactivateStmt = db.prepare(
+      "UPDATE autonomous_streams SET status = 'inactive', is_active = 0, quarantine_reason = 'Yedek ayna (pasif failover)' WHERE id = ?"
+    );
     const updateGroupStmt = db.prepare("UPDATE autonomous_streams SET failover_group = ? WHERE id = ?");
     withTransaction(db, () => {
-      for (const id of toDeleteIds) {
-        deleteStmt.run(id);
+      for (const id of toDeactivateIds) {
+        deactivateStmt.run(id);
       }
       for (const g of toAssignGroup) {
         updateGroupStmt.run(g.group, g.id);
@@ -574,7 +596,7 @@ export function deduplicateLiveChannelsInDb(maxMirrorsPerChannel = 3): {
   return {
     groupsInspected: groups.size,
     kept,
-    removed: toDeleteIds.length,
+    removed: toDeactivateIds.length,
     topCollapsedGroups: topCollapsedGroups.slice(0, 15),
   };
 }

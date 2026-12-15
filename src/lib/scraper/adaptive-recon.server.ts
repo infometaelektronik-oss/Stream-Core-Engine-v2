@@ -6,7 +6,7 @@ export type ReconStrategy = "api_json" | "sitemap" | "http_cheerio" | "playwrigh
 
 export interface DiscoveredMediaItem {
   title: string;
-  type: "movie" | "series";
+  type: "movie" | "series" | "news" | "program";
   source: string;
   url: string;
   posterUrl?: string | null;
@@ -23,7 +23,7 @@ export interface AdaptiveReconResult {
 export interface ReconTarget {
   url: string;
   altUrls?: string[];
-  type: "series" | "movie" | "live_tv";
+  type: "series" | "movie" | "live_tv" | "news" | "program";
   category: string;
   platform: string;
   drmProtected?: boolean;
@@ -100,18 +100,30 @@ export function isStrictMovieOrSeriesItem(
 export function inferMediaType(
   title: string,
   url: string,
-  defaultType: "movie" | "series",
+  defaultType: "movie" | "series" | "news" | "program",
   schemaType?: string | null
-): "movie" | "series" {
+): "movie" | "series" | "news" | "program" {
+  if (defaultType === "news") return "news";
   const schema = (schemaType || "").toLowerCase();
+  const hay = `${title} ${url}`.toLowerCase();
+  if (/\b(ana\s*haber|hafta\s*sonu|atvde-hafta-sonu|kahvalt[ıi]\s*haber|haber\s*b[üu]lteni|g[üu]n\s*ortas[ıi])\b/i.test(hay)) {
+    return "news";
+  }
+  if (
+    defaultType === "program" ||
+    /\b(güldür\s*güldür|guldur\s*guldur|çok\s*güzel\s*hareketler|konuşanlar|tolgshow|survivor|masterchef|var\s*mısın\s*yok\s*musun|kim\s*milyoner|müge\s*anlı|esra\s*erol|nihat\s*hatipo|yemekteyiz|programlar|program-izle)\b/i.test(
+      hay
+    )
+  ) {
+    return "program";
+  }
   if (schema.includes("movie")) return "movie";
   if (schema.includes("tvseries") || schema.includes("tvepisode") || schema.includes("series")) return "series";
 
-  const hay = `${title} ${url}`.toLowerCase();
-  if (/\b\d+\.?\s*sezon|\b\d+\.?\s*b[oö]l[uü]m|-bolum|\/diziler\/|\/dizi\/|-sezon-|\/dizi-izle/i.test(hay)) {
+  if (/\b\d+\.?\s*sezon|\b\d+\.?\s*b[oö]l[uü]m|-bolum|\/bolum\/|\/tum_bolumler\/|\/diziler\/|\/dizi\/|-sezon-|\/dizi-izle/i.test(hay)) {
     return "series";
   }
-  if (/\/filmler\/|\/film\/|-film-izle|fullhdfilmizlesene|infilmizle|filmmakinesi|filmcehennemi/i.test(hay)) {
+  if (/\/filmler\/|\/film\/|-film-izle|fullhdfilmizlesene|infilmizle|filmmakinesi|filmakinesi|filmcehennemi|yesilcamtv/i.test(hay)) {
     return "movie";
   }
   return defaultType;
@@ -122,9 +134,12 @@ function isMediaNavOrStaticPath(fullUrl: string, listingUrl: string): boolean {
     const u = new URL(fullUrl);
     const base = new URL(listingUrl);
     const path = u.pathname.replace(/\/+$/, "");
-    if (!path || path === base.pathname.replace(/\/+$/, "")) return true;
+    const hasMediaPagination =
+      u.search !== base.search &&
+      /[?&](?:sezon|season|activeseasonnumber|page|sayfa|s)=/i.test(u.search);
+    if (!path || (path === base.pathname.replace(/\/+$/, "") && !hasMediaPagination)) return true;
     if (
-      /^\/?(tr|diziler|dizi|film|filmler|eski\.diziler|eski-diziler|dizi-tv|arsiv|son-bolumler|yabanci-dizi-izle1|iletisim|dmca|hesabim|account|arama|search|feed|wp-json|kategori|category|etiket|tag|uye-ol|giris-yap|kayit-ol|kvkk|gizlilik|yardim|hakkimizda|canli-tv|yerli-diziler|puhutv-orijinal|cocuk|yasam|izleyici-temsilcisi|trend-filmler|populer-filmler|en-cok-izlenen-filmler|en-cok-oy-alan-filmler|film-listeleri|seri-filmler|tavsiye-filmler|imdb-top-250|belgesel|belgeseller|programlar|haber|spor|muzik)$/i.test(
+      /^\/?(tr|diziler|dizi|film|filmler|eski\.diziler|eski-diziler|dizi-tv|arsiv|son-bolumler|yabanci-dizi-izle1|iletisim|dmca|hesabim|account|arama|search|feed|wp-json|kategori|category|etiket|tag|uye-ol|giris-yap|kayit-ol|kvkk|gizlilik|gizlilik-politikasi|yardim|hakkimizda|canli-tv|yerli-diziler|puhutv-orijinal|cocuk|yasam|izleyici-temsilcisi|trend-filmler|populer-filmler|populer-izle|oylananlar|haberler|imdb-en-iyiler-izle|boxset-izle|fdrobot|en-cok-izlenen-filmler|en-cok-oy-alan-filmler|film-listeleri|seri-filmler|tavsiye-filmler|imdb-top-250|belgesel|belgeseller|programlar|haber|spor|muzik|film-izle-\d+|yerli-film-izle-\d+|yerli-dizi-izle-\d+|son-bolum-hd-izle-\d+|turkce-dublaj-[a-z0-9-]+|turkce-altyazili-[a-z0-9-]+)$/i.test(
         path
       )
     ) {
@@ -167,7 +182,7 @@ export function parseJsonLdMedia(
   html: string,
   baseUrl: string,
   sourcePlatform: string,
-  defaultType: "movie" | "series",
+  defaultType: "movie" | "series" | "news" | "program",
   strategy: ReconStrategy = "http_cheerio"
 ): DiscoveredMediaItem[] {
   const $ = cheerio.load(html);
@@ -241,7 +256,7 @@ export function parseNextDataMedia(
   html: string,
   baseUrl: string,
   sourcePlatform: string,
-  defaultType: "movie" | "series",
+  defaultType: "movie" | "series" | "news" | "program",
   strategy: ReconStrategy = "http_cheerio"
 ): DiscoveredMediaItem[] {
   const $ = cheerio.load(html);
@@ -383,7 +398,7 @@ export function parseHtmlCatalogAndNextPage(
   html: string,
   pageUrl: string,
   sourcePlatform: string,
-  defaultType: "movie" | "series",
+  defaultType: "movie" | "series" | "news" | "program",
   strategy: ReconStrategy = "http_cheerio"
 ): { items: DiscoveredMediaItem[]; nextPageUrl: string | null; loadMoreApiUrl: string | null } {
   const $ = cheerio.load(html);
@@ -429,11 +444,14 @@ export function parseHtmlCatalogAndNextPage(
     if (!isStrictMovieOrSeriesItem(title, canon)) return;
 
     const isPortalDetailUrl =
-      /\/(?:izle|diziler|dizi|film|filmlerss|dizi-izle|film-izle|detay|bolumler)\//i.test(linkPath) ||
-      /-izle(?:-|\d|\/|$)|-bolum(?:-|\d|\/|$)|-detay(?:-|\d|\/|$)|--\d{5,}$/i.test(linkPath) ||
+      /\/(?:izle|diziler|dizi|film|filmlerss|dizi-izle|film-izle|detay|bolumler|bolum|tum_bolumler|tanitim)\//i.test(linkPath) ||
+      /-izle(?:-|\d|\/|$)|-bolum(?:-|\d|\/|$)|-detay(?:-|\d|\/|$)|-video\.htm$|--\d{5,}$/i.test(linkPath) ||
+      /\/bolum\/\d+\/?$|\/[a-z0-9-]+\/izle\/?$/i.test(linkPath) ||
       ((portalHost.includes("infilmizle") ||
         portalHost.includes("hdonlineizle") ||
         portalHost.includes("filmmakinesi") ||
+        portalHost.includes("filmakinesi") ||
+        portalHost.includes("yesilcamtv") ||
         portalHost.includes("fullhdfilmizlesene")) &&
         /^\/[a-z0-9][a-z0-9-]{4,}\/?$/i.test(linkPath));
 
@@ -468,14 +486,15 @@ export function parseHtmlCatalogAndNextPage(
     null;
   const loadMoreApiUrl = loadMoreAttr ? canonicalizeMediaUrl(loadMoreAttr, pageUrl) : null;
 
-  const sortedItems = Array.from(dedup.values()).sort((a, b) => {
-    const aEp = a.url.match(/(\d{1,3})[-_]?bolum|bolum[-_]?(\d{1,3})/i);
-    const bEp = b.url.match(/(\d{1,3})[-_]?bolum|bolum[-_]?(\d{1,3})/i);
-    if (aEp && bEp) {
-      return parseInt(aEp[1] || aEp[2], 10) - parseInt(bEp[1] || bEp[2], 10);
-    }
-    return 0;
-  });
+  const episodeKey = (u: string) => {
+    const sMatch = u.match(/(\d{1,2})[-_]?sezon|sezon[-_]?(\d{1,2})/i);
+    const eMatch = u.match(/(\d{1,4})[-_]?bolum|bolum[-_]?(\d{1,4})|\/bolum\/(\d{1,4})/i);
+    const season = sMatch ? parseInt(sMatch[1] || sMatch[2], 10) : 1;
+    const ep = eMatch ? parseInt(eMatch[1] || eMatch[2] || eMatch[3], 10) : Number.MAX_SAFE_INTEGER;
+    return ep === Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : season * 10000 + ep;
+  };
+
+  const sortedItems = Array.from(dedup.values()).sort((a, b) => episodeKey(a.url) - episodeKey(b.url));
 
   return {
     items: sortedItems,
@@ -498,7 +517,14 @@ export async function discoverCatalogAdaptive(
   playwrightFetcher?: (url: string, prefetched?: { html: string; status: number }, forcePlaywright?: boolean) => Promise<{ html: string; status: number }>
 ): Promise<AdaptiveReconResult> {
   const logs: string[] = [];
-  const defaultType: "movie" | "series" = target.type === "movie" ? "movie" : "series";
+  const defaultType: "movie" | "series" | "news" | "program" =
+    target.type === "movie"
+      ? "movie"
+      : target.type === "news"
+      ? "news"
+      : target.type === "program"
+      ? "program"
+      : "series";
   const dedup = new Map<string, DiscoveredMediaItem>();
   let pagesScanned = 0;
 
@@ -617,7 +643,7 @@ export async function discoverCatalogAdaptive(
         if (childText.includes("<urlset") || childText.includes("<sitemapindex")) {
           pagesScanned++;
           const childParsed = parseSitemapXml(childText, childRes.finalUrl || effectiveBase);
-          const childDefaultType: "movie" | "series" = /(film|movie)/i.test(childUrl)
+          const childDefaultType: "movie" | "series" | "news" | "program" = /(film|movie)/i.test(childUrl)
             ? "movie"
             : /(dizi|series|bolum)/i.test(childUrl)
             ? "series"
