@@ -1,0 +1,12 @@
+name: Core Stream Engine 7/24 Film ve Dizi Otonom Cekici
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+jobs:
+  trigger-vod-crawler:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tam Otonom Film & Dizi Turunu Tetikle
+        run: |
+          curl -fsSL -X POST "https://ais-dev-huuxdzemgo7ekmtcd74fbq-561973523901.europe-west3.run.app/api/public/hooks/engine-autonomous?token=cron_1a345b51e33562488b5877a61e03e2d53918b7a033d084534bc8ef0e1b71873b"
