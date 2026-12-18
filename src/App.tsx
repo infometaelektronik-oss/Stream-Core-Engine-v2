@@ -1,15 +1,16 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
-import { ConsolePage } from "./components/ConsolePage";
+import React, { Suspense, useEffect, useState } from "react";
+import { LandingPage } from "./components/LandingPage";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FirebaseProvider } from "./components/FirebaseProvider";
+import { lazyWithRetry } from "./lib/lazy-with-retry";
 
-const LandingPage = lazy(() =>
-  import("./components/LandingPage").then((m) => ({ default: m.LandingPage }))
+const ConsolePage = lazyWithRetry(() =>
+  import("./components/ConsolePage").then((m) => ({ default: m.ConsolePage }))
 );
-const AuthPage = lazy(() =>
+const AuthPage = lazyWithRetry(() =>
   import("./components/AuthPage").then((m) => ({ default: m.AuthPage }))
 );
-const BrowsePage = lazy(() => import("./app/browse/page"));
+const BrowsePage = lazyWithRetry(() => import("./app/browse/page"));
 
 function RouteFallback() {
   return (
@@ -21,8 +22,7 @@ function RouteFallback() {
 
 function AppRouter() {
   const [currentPath, setCurrentPath] = useState<string>(() => {
-    const path = window.location.pathname || "/console";
-    return path === "/" ? "/console" : path;
+    return window.location.pathname || "/";
   });
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(() => {
     return true;
@@ -62,10 +62,12 @@ function AppRouter() {
       );
     }
     return (
-      <ConsolePage
-        onNavigate={navigate}
-        onLogout={() => setIsAdminLoggedIn(false)}
-      />
+      <Suspense fallback={<RouteFallback />}>
+        <ConsolePage
+          onNavigate={navigate}
+          onLogout={() => setIsAdminLoggedIn(false)}
+        />
+      </Suspense>
     );
   }
 
@@ -80,11 +82,7 @@ function AppRouter() {
     );
   }
 
-  return (
-    <Suspense fallback={<RouteFallback />}>
-      <LandingPage onNavigate={navigate} />
-    </Suspense>
-  );
+  return <LandingPage onNavigate={navigate} />;
 }
 
 export default function App() {

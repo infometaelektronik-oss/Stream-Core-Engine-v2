@@ -1,6 +1,6 @@
 import * as cheerio from "cheerio";
 import { smartFetch } from "./fetch.server";
-import { cleanTitle, isShortOrTrailer } from "./regex.server";
+import { cleanTitle, isShortOrTrailer, isKanalDHomepageOrShortUrl, isVerticalVideoUrl } from "./regex.server";
 
 export type ReconStrategy = "api_json" | "sitemap" | "http_cheerio" | "playwright";
 
@@ -85,6 +85,7 @@ export function isStrictMovieOrSeriesItem(
     return false;
   }
 
+  if (isKanalDHomepageOrShortUrl(url, title) || isVerticalVideoUrl(url)) return false;
   if (isShortOrTrailer(title, url)) return false;
 
   const combined = `${title || ""} ${url || ""}`;
@@ -138,8 +139,9 @@ function isMediaNavOrStaticPath(fullUrl: string, listingUrl: string): boolean {
       u.search !== base.search &&
       /[?&](?:sezon|season|activeseasonnumber|page|sayfa|s)=/i.test(u.search);
     if (!path || (path === base.pathname.replace(/\/+$/, "") && !hasMediaPagination)) return true;
+    if (isKanalDHomepageOrShortUrl(fullUrl) || isVerticalVideoUrl(fullUrl)) return true;
     if (
-      /^\/?(tr|diziler|dizi|film|filmler|eski\.diziler|eski-diziler|dizi-tv|arsiv|son-bolumler|yabanci-dizi-izle1|iletisim|dmca|hesabim|account|arama|search|feed|wp-json|kategori|category|etiket|tag|uye-ol|giris-yap|kayit-ol|kvkk|gizlilik|gizlilik-politikasi|yardim|hakkimizda|canli-tv|yerli-diziler|puhutv-orijinal|cocuk|yasam|izleyici-temsilcisi|trend-filmler|populer-filmler|populer-izle|oylananlar|haberler|imdb-en-iyiler-izle|boxset-izle|fdrobot|en-cok-izlenen-filmler|en-cok-oy-alan-filmler|film-listeleri|seri-filmler|tavsiye-filmler|imdb-top-250|belgesel|belgeseller|programlar|haber|spor|muzik|film-izle-\d+|yerli-film-izle-\d+|yerli-dizi-izle-\d+|son-bolum-hd-izle-\d+|turkce-dublaj-[a-z0-9-]+|turkce-altyazili-[a-z0-9-]+)$/i.test(
+      /^\/?(tr|diziler|dizi|film|filmler|eski\.diziler|eski-diziler|dizi-tv|arsiv|son-bolumler|yabanci-dizi-izle1|iletisim|dmca|hesabim|account|arama|search|feed|wp-json|kategori|category|etiket|tag|uye-ol|giris-yap|kayit-ol|kvkk|gizlilik|gizlilik-politikasi|yardim|hakkimizda|canli-tv|yerli-diziler|puhutv-orijinal|cocuk|yasam|izleyici-temsilcisi|trend-filmler|populer-filmler|populer-izle|oylananlar|haberler|imdb-en-iyiler-izle|boxset-izle|fdrobot|en-cok-izlenen-filmler|en-cok-oy-alan-filmler|film-listeleri|seri-filmler|tavsiye-filmler|imdb-top-250|belgesel|belgeseller|programlar|haber|spor|muzik|kesfet|takvim|istek|film-izle-\d+|yerli-film-izle-\d+|yerli-dizi-izle-\d+|son-bolum-hd-izle-\d+|turkce-dublaj-[a-z0-9-]+|turkce-altyazili-[a-z0-9-]+)$/i.test(
         path
       )
     ) {
@@ -530,6 +532,10 @@ export async function discoverCatalogAdaptive(
 
   const origin = new URL(target.url).origin;
   const portalHost = new URL(target.url).hostname.replace(/^www\./, "");
+  const targetPathname = new URL(target.url).pathname.replace(/\/+$/, "");
+  const isScopedSectionTarget =
+    targetPathname.length > 1 &&
+    /\/(platform|category|kategori|tur|turkce-dublaj|turkce-altyaz|yerli-film|yerli-dizi|yerli-turk)/i.test(targetPathname);
 
   const pushUnique = (item: DiscoveredMediaItem) => {
     const canon = canonicalizeMediaUrl(item.url);
@@ -541,7 +547,7 @@ export async function discoverCatalogAdaptive(
   };
 
   // --- PHASE 1: Direct API / JSON Endpoint Discovery (WP movies/film/posts) ---
-  try {
+  if (!isScopedSectionTarget) try {
     const perPage = Math.min(40, Math.max(12, maxPages * 15));
     const wpEndpoints =
       defaultType === "movie"
@@ -588,7 +594,7 @@ export async function discoverCatalogAdaptive(
   }
 
   // --- PHASE 2: robots.txt + sitemap.xml Discovery (also handles valid XML returned with HTTP 404 like WordPress custom sitemaps) ---
-  try {
+  if (!isScopedSectionTarget) try {
     const sitemapUrls = new Set<string>([`${origin}/sitemap.xml`, `${origin}/wp-sitemap.xml`, `${origin}/sitemap/index.xml`]);
     const robotsRes = await smartFetch(`${origin}/robots.txt`, {
       timeoutMs: 4500,

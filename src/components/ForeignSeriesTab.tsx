@@ -28,6 +28,7 @@ interface Props {
 
 const YABANCI_PLATFORMS = ["Netflix", "Disney+", "Prime Video", "Max / HBO", "Apple TV+"];
 const YERLI_PLATFORMS = ["TOD / beIN", "D-Smart Go", "Turkcell TV+", "BluTV", "Gain", "Exxen", "PuhuTV", "Tabii"];
+const ULUSAL_CHANNELS = ["TRT 1", "ATV", "Kanal D", "Show TV", "Star TV", "NOW", "TV8"];
 const ALL_PLATFORMS = ["all", ...YABANCI_PLATFORMS, ...YERLI_PLATFORMS];
 
 function formatAudioLabel(lang?: string | null): string {
@@ -38,13 +39,31 @@ function formatAudioLabel(lang?: string | null): string {
   return "Çoklu Dil";
 }
 
+function getForeignAudioBadgeMeta(lang?: string | null): { label: string; cls: string } {
+  if (lang === "dublaj") {
+    return { label: "Türkçe Dublaj", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-400/35" };
+  }
+  if (lang === "altyazili") {
+    return { label: "Türkçe Altyazılı", cls: "bg-blue-500/15 text-blue-300 border-blue-400/35" };
+  }
+  if (lang === "yerli") {
+    return { label: "Yerli Yapım", cls: "bg-slate-500/20 text-slate-300 border-slate-400/25" };
+  }
+  return { label: "⚠ Orijinal Dil", cls: "bg-amber-500/15 text-amber-300 border-amber-400/35" };
+}
+
 function getSeriesBaseKey(title: string): string {
   return (
     (title || "")
-      .replace(/\b\d+\.\s*Sezon\s*\d+\.\s*B[oö]l[uü]m.*$/i, "")
-      .replace(/\b\d+\.\s*B[oö]l[uü]m.*$/i, "")
+      .replace(/^(?:program[iıİI]?|dizi(?:si)?|film)\s*[iıİI]zle\s*[–\-—:]\s*/gi, "")
+      .replace(/\s*\(?\s*engelsiz(?:\s+[iıİI]zle)?\s*\)?/gi, "")
+      .replace(/\bJasmine\s*\(\s*2025\s*\)\s*(?:HBO\s*Max\s*)?Dizisi\b/gi, "Jasmine")
+      .replace(/\b\d+\.?\s*Sezon\b.*$/i, "")
+      .replace(/\b\d+\.?\s*B[oö]l[uü]m.*$/i, "")
       .replace(/\bS\d+\s*E\d+.*$/i, "")
-      .replace(/\b(?:Full HD|1080p|720p|Türkçe Dublaj|Türkçe Altyazılı|İzle|Tek Parça)\b/gi, "")
+      .replace(/\(\s*(?:19|20)\d{2}\s*\)\s*$/g, "")
+      .replace(/\s*[–\-:|]\s*(?:Dizi|Film|Series|Full HD|HD)\s*$/i, "")
+      .replace(/\b(?:Full HD|1080p|720p|Türkçe Dublaj|Türkçe Altyazılı|[iıİI]zle|Tek Parça)\b/gi, "")
       .replace(/[–\-:|]+\s*$/g, "")
       .replace(/\s+/g, " ")
       .trim() || title
@@ -58,7 +77,7 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const [platformScope, setPlatformScope] = useState<"all" | "yabanci_platforms" | "yerli_platforms">("all");
+  const [platformScope, setPlatformScope] = useState<"all" | "yabanci_platforms" | "yerli_platforms" | "ulusal_tv">("all");
   const [contentType, setContentType] = useState<"all" | "series" | "movie">("all");
   const [platformBrand, setPlatformBrand] = useState<string>("all");
   const [audioLang, setAudioLang] = useState<"all" | "dublaj" | "altyazili" | "orijinal">("all");
@@ -82,6 +101,7 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
   const visiblePlatforms = useMemo(() => {
     if (platformScope === "yabanci_platforms") return ["all", ...YABANCI_PLATFORMS];
     if (platformScope === "yerli_platforms") return ["all", ...YERLI_PLATFORMS];
+    if (platformScope === "ulusal_tv") return ["all", ...ULUSAL_CHANNELS];
     return ALL_PLATFORMS;
   }, [platformScope]);
 
@@ -94,18 +114,20 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
 
   const loadData = async (forceRefresh = false) => {
     setLoading(true);
+    const isUlusal = platformScope === "ulusal_tv";
     try {
       const [ov, strData] = await Promise.all([
         api.getVodOverview(forceRefresh),
         api.listVodStreams({
-          type: contentType !== "all" ? contentType : undefined,
-          seriesScope: "platform_and_foreign",
+          type: contentType !== "all" ? contentType : isUlusal ? "series" : undefined,
+          seriesScope: isUlusal ? "turkish" : "platform_and_foreign",
           platformGroup: platformScope !== "all" ? platformScope : undefined,
-          platformBrand: platformBrand !== "all" ? platformBrand : undefined,
+          platformBrand: !isUlusal && platformBrand !== "all" ? platformBrand : undefined,
+          broadcaster: isUlusal && platformBrand !== "all" ? platformBrand : undefined,
           audioLang: audioLang !== "all" ? audioLang : undefined,
           sort: sortOrder,
           q: q || undefined,
-          limit: 500,
+          limit: 2500,
           offset: 0,
           forceRefresh,
         }),
@@ -126,25 +148,31 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
   }, []);
 
   useEffect(() => {
+    void loadData();
+  }, [platformScope, contentType, platformBrand, audioLang, sortOrder]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       void loadData();
-    }, 180);
+    }, q ? 140 : 0);
     return () => clearTimeout(timer);
-  }, [platformScope, contentType, platformBrand, audioLang, sortOrder, q]);
+  }, [q]);
 
   const handleLoadMore = async () => {
     if (loadingMore || streams.length >= totalCount) return;
     setLoadingMore(true);
+    const isUlusal = platformScope === "ulusal_tv";
     try {
       const res = await api.listVodStreams({
-        type: contentType !== "all" ? contentType : undefined,
-        seriesScope: "platform_and_foreign",
+        type: contentType !== "all" ? contentType : isUlusal ? "series" : undefined,
+        seriesScope: isUlusal ? "turkish" : "platform_and_foreign",
         platformGroup: platformScope !== "all" ? platformScope : undefined,
-        platformBrand: platformBrand !== "all" ? platformBrand : undefined,
+        platformBrand: !isUlusal && platformBrand !== "all" ? platformBrand : undefined,
+        broadcaster: isUlusal && platformBrand !== "all" ? platformBrand : undefined,
         audioLang: audioLang !== "all" ? audioLang : undefined,
         sort: sortOrder,
         q: q || undefined,
-        limit: 500,
+        limit: 2500,
         offset: streams.length,
       });
       const next = res.streams || [];
@@ -194,7 +222,7 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
   const handleResolvePosters = async () => {
     setResolvingPosters(true);
     try {
-      const res = await api.resolveVodPosters(50);
+      const res = await api.resolveVodPosters(150);
       showToast(
         `Afişler güncellendi: ${res.checked} içerik kontrol edildi, ${res.resolved} özgün poster eşlendi.`,
         "ok"
@@ -254,7 +282,7 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
         map.set(key, {
           key,
           name: base,
-          platform: ep.platform_brand || null,
+          platform: ep.platform_brand || ep.broadcaster || null,
           originScope: ep.origin_scope || null,
           poster: ep.poster_image_url || null,
           isMovieOnly: ep.type === "movie",
@@ -264,12 +292,18 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
       }
       const grp = map.get(key)!;
       if (!grp.poster && ep.poster_image_url) grp.poster = ep.poster_image_url;
-      if (!grp.platform && ep.platform_brand) grp.platform = ep.platform_brand;
+      if (!grp.platform && (ep.platform_brand || ep.broadcaster)) grp.platform = ep.platform_brand || ep.broadcaster || null;
       if (ep.type !== "movie") grp.isMovieOnly = false;
       const sNum = ep.season_number && ep.season_number > 0 ? ep.season_number : 1;
       if (!grp.seasons.has(sNum)) grp.seasons.set(sNum, []);
-      grp.seasons.get(sNum)!.push(ep);
-      grp.episodes.push(ep);
+      const sEps = grp.seasons.get(sNum)!;
+      const dupMovie = ep.type === "movie" && grp.episodes.length >= 1;
+      const dupSeriesEp =
+        ep.type !== "movie" && ep.episode_number != null && sEps.some((e) => e.episode_number === ep.episode_number);
+      if (!dupMovie && !dupSeriesEp) {
+        sEps.push(ep);
+        grp.episodes.push(ep);
+      }
     }
     for (const grp of map.values()) {
       for (const eps of grp.seasons.values()) {
@@ -289,6 +323,14 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
     }
     return Array.from(map.values()).sort((a, b) => b.episodes.length - a.episodes.length);
   }, [streams]);
+
+  const dedupedFlatStreams = useMemo(() => {
+    const out: StreamItem[] = [];
+    for (const grp of groupedSeries) {
+      out.push(...grp.episodes);
+    }
+    return out;
+  }, [groupedSeries]);
 
   const dublajCount = useMemo(() => streams.filter((s) => s.audio_lang === "dublaj").length, [streams]);
   const altyaziliCount = useMemo(() => streams.filter((s) => s.audio_lang === "altyazili").length, [streams]);
@@ -459,6 +501,18 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
               >
                 Yerli Platformlar
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlatformScope("ulusal_tv");
+                  setPlatformBrand("all");
+                }}
+                className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  platformScope === "ulusal_tv" ? "bg-amber-600/80 text-white font-bold" : "text-slate-400 hover:text-white"
+                }`}
+              >
+                Ulusal Kanallar
+              </button>
             </div>
 
             {/* Movie vs Series Content Filter */}
@@ -576,7 +630,13 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
         {/* Platform Filter Strip */}
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/5 text-[11px]">
           <span className="font-mono text-slate-400 mr-1">
-            {platformScope === "yerli_platforms" ? "Yerli Platform:" : platformScope === "yabanci_platforms" ? "Yabancı Platform:" : "Platform:"}
+            {platformScope === "yerli_platforms"
+              ? "Yerli Platform:"
+              : platformScope === "yabanci_platforms"
+              ? "Yabancı Platform:"
+              : platformScope === "ulusal_tv"
+              ? "Ulusal Kanal:"
+              : "Platform:"}
           </span>
           {visiblePlatforms.map((plat) => {
             const active = platformBrand === plat;
@@ -599,7 +659,7 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
       </div>
 
       {/* Content */}
-      {loading ? (
+      {loading && streams.length === 0 ? (
         <div className="py-20 text-center text-slate-400 text-xs flex flex-col items-center justify-center gap-3">
           <Loader2 className="w-8 h-8 animate-spin text-indigo-400" />
           <span>Yabancı diziler ve platform yayınları yükleniyor…</span>
@@ -646,17 +706,26 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
                         {grp.isMovieOnly ? "Film" : `${seasonNums.length} Sezon · ${grp.episodes.length} Bölüm`}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-400 truncate">
-                      {[
-                        grp.platform || "Dijital Platform",
-                        grp.originScope === "yerli" ? "Yerli" : grp.originScope === "yabanci" ? "Yabancı" : null,
-                        formatAudioLabel(grp.episodes[0]?.audio_lang),
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                      <span className="truncate font-medium text-slate-300">
+                        {grp.platform || "Dijital Platform"}
+                      </span>
+                      {grp.originScope && (
+                        <span className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[10px] font-mono text-slate-300">
+                          {grp.originScope === "yerli" ? "Yerli" : "Yabancı"}
+                        </span>
+                      )}
+                      {(() => {
+                        const badge = getForeignAudioBadgeMeta(grp.episodes[0]?.audio_lang);
+                        return (
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
+                    </div>
 
-                    {!grp.isMovieOnly && seasonNums.length > 1 && (
+                    {!grp.isMovieOnly && seasonNums.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1">
                         {seasonNums.map((sNum) => (
                           <button
@@ -688,7 +757,7 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
                           <span>
                             {grp.isMovieOnly
                               ? `İzle (${ep.quality_tier || ep.resolution || "HD"})`
-                              : `${seasonNums.length > 1 ? `S${activeSeason} ` : ""}${ep.episode_number ? `${ep.episode_number}. Bölüm` : `Bölüm ${idx + 1}`}`}
+                              : `${ep.episode_number ? `${ep.episode_number}. Bölüm` : `Bölüm ${idx + 1}`}`}
                           </span>
                         </button>
                       ))}
@@ -701,7 +770,7 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
         </div>
       ) : viewMode === "grid" ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-          {streams.map((s) => (
+          {dedupedFlatStreams.map((s) => (
             <div
               key={s.id}
               onClick={() => onPreview(s)}
@@ -731,9 +800,19 @@ export function ForeignSeriesTab({ onPreview, onRefreshOverview, showToast }: Pr
                   <h4 className="text-xs font-bold text-white line-clamp-1" title={s.title}>
                     {s.title}
                   </h4>
-                  <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">
-                    {[s.platform_brand || s.broadcaster || "Platform", formatAudioLabel(s.audio_lang)].join(" · ")}
-                  </p>
+                  <div className="flex items-center justify-between gap-1 mt-1">
+                    <span className="text-[11px] text-slate-400 line-clamp-1">
+                      {s.platform_brand || s.broadcaster || "Platform"}
+                    </span>
+                    {(() => {
+                      const badge = getForeignAudioBadgeMeta(s.audio_lang);
+                      return (
+                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
                 </div>
                 <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[10px] font-mono text-slate-500">
                   <span className="truncate max-w-[90px]">{s.source || "VOD"}</span>

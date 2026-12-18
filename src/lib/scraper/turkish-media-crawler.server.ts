@@ -17,6 +17,8 @@ import {
   deepExtract,
   cleanTitle,
   isShortOrTrailer,
+  isKanalDHomepageOrShortUrl,
+  isVerticalVideoUrl,
   decodeCryptoJsOpenSsl,
   decodeSpgCerceveUrls,
   computeSpgXSpHeader,
@@ -212,6 +214,9 @@ interface CrawlTarget {
 
 function isNavOrNonMediaHref(fullUrl: string, listingUrl: string): boolean {
   try {
+    if (isKanalDHomepageOrShortUrl(fullUrl) || isVerticalVideoUrl(fullUrl)) {
+      return true;
+    }
     const u = new URL(fullUrl);
     const base = new URL(listingUrl);
     const path = u.pathname.replace(/\/+$/, "");
@@ -221,14 +226,14 @@ function isNavOrNonMediaHref(fullUrl: string, listingUrl: string): boolean {
       /[?&](?:sezon|season|activeseasonnumber|page|sayfa|s)=/i.test(u.search);
     if (!path || (!sameListingUrl && path === base.pathname.replace(/\/+$/, "") && !hasMediaPagination)) return true;
     if (
-      /^\/?(tr|diziler|dizi|film|filmler|eski\.diziler|eski-diziler|dizi-tv|arsiv|son-bolumler|yabanci-dizi-izle1|iletisim|dmca|hesabim|account|arama|feed|wp-json|kategori|category|etiket|tag|uye-ol|giris-yap|kayit-ol|kvkk|gizlilik|gizlilik-politikasi|yardim|hakkimizda|canli-tv|yerli-diziler|puhutv-orijinal|cocuk|yasam|izleyici-temsilcisi)$/i.test(
+      /^\/?(tr|diziler|dizi|film|filmler|eski\.diziler|eski-diziler|dizi-tv|arsiv|son-bolumler|yabanci-dizi-izle1|iletisim|dmca|hesabim|account|arama|feed|wp-json|kategori|category|etiket|tag|uye-ol|giris-yap|kayit-ol|kvkk|gizlilik|gizlilik-politikasi|yardim|hakkimizda|canli-tv|yerli-diziler|puhutv-orijinal|cocuk|yasam|izleyici-temsilcisi|anasayfa)$/i.test(
         path
       )
     ) {
       return true;
     }
     if (
-      /\/(?:tur|kategori|category|yonetmen|oyuncu|ulke|yil|etiket|tag|sayfa|page|filmizle|liste|araclar|yardim|uyelik|kullanim|account|izleyici-temsilcisi|arsiv)\//i.test(
+      /\/(?:tur|kategori|category|yonetmen|oyuncu|oyuncular|ulke|yil|etiket|tag|sayfa|page|filmizle|liste|araclar|yardim|uyelik|kullanim|account|izleyici-temsilcisi|arsiv|galeri|foto-galeri|biyografi|shorts)\//i.test(
         `${path}/`
       )
     ) {
@@ -867,7 +872,7 @@ export async function runTurkishMediaCrawler(
       type: "movie",
       category: "Türk Sineması",
       platform: "HD Film Cehennemi Yerli",
-      requiresJs: true,
+      requiresJs: false,
     },
     {
       url: "https://filmakinesi.biz/yerli-turk-filmleri",
@@ -875,14 +880,14 @@ export async function runTurkishMediaCrawler(
       type: "movie",
       category: "Türk Sineması",
       platform: "FilmMakinesi Yerli",
-      requiresJs: true,
+      requiresJs: false,
     },
     {
       url: "https://fullhdfilmizlesene.us/filmizle/yerli-filmler-hd-izle",
       type: "movie",
       category: "Türk Sineması",
       platform: "FullHDFilmizlesene Yerli",
-      requiresJs: true,
+      requiresJs: false,
     },
     // --- YABANCI FİLMLER (TÜRKÇE DUBLAJ & ALTYAZILI) ---
     {
@@ -895,7 +900,7 @@ export async function runTurkishMediaCrawler(
       type: "movie",
       category: "Sinema",
       platform: "HD Film Cehennemi",
-      requiresJs: true,
+      requiresJs: false,
     },
     {
       url: "https://filmakinesi.biz/filmler",
@@ -908,7 +913,7 @@ export async function runTurkishMediaCrawler(
       type: "movie",
       category: "Sinema",
       platform: "FilmMakinesi",
-      requiresJs: true,
+      requiresJs: false,
     },
     {
       url: "https://hdonlineizle.com/",
@@ -932,48 +937,137 @@ export async function runTurkishMediaCrawler(
       type: "movie",
       category: "Sinema",
       platform: "FullHDFilmizlesene",
-      requiresJs: true,
+      requiresJs: false,
     },
-    // --- YABANCI DİZİLER & YABANCI DİJİTAL PLATFORMLAR (Netflix, Disney+, Prime Video, Max / HBO, Apple TV+) ---
+    // --- YABANCI DİZİLER & DİJİTAL PLATFORMLAR (Bağımsız hedefler — altUrls arkasında gizlenmez!) ---
     {
       url: "https://www.hdfilmcehennemi.land/dizi/",
-      altUrls: [
-        "https://www.hdfilmcehennemi.land/turkce-dublaj-diziler-izle-1/",
-        "https://www.hdfilmcehennemi.land/turkce-altyazili-diziler-izle/",
-      ],
+      altUrls: ["https://www.hdfilmcehennemi.land/tur/mini-dizi-izle/"],
       type: "series",
       category: "Yabancı Dizi",
       platform: "HD Film Cehennemi Dizi",
-      requiresJs: true,
+      requiresJs: false,
+    },
+    {
+      url: "https://www.hdfilmcehennemi.land/turkce-dublaj-diziler-izle-1/",
+      altUrls: ["https://www.hdfilmcehennemi.land/turkce-dublaj-bolumler-izle/"],
+      type: "series",
+      category: "Yabancı Dizi",
+      platform: "HD Film Cehennemi (Türkçe Dublaj Dizi)",
+      requiresJs: false,
+    },
+    {
+      url: "https://www.hdfilmcehennemi.land/turkce-altyazili-diziler-izle/",
+      altUrls: ["https://www.hdfilmcehennemi.land/turkce-altyazili-bolumler/"],
+      type: "series",
+      category: "Yabancı Dizi",
+      platform: "HD Film Cehennemi (Türkçe Altyazılı Dizi)",
+      requiresJs: false,
+    },
+    {
+      url: "https://www.hdfilmcehennemi.land/turkce-altyazili-bolumler/",
+      altUrls: ["https://infilmizle.com/category/turkce-altyazili/"],
+      type: "movie",
+      category: "Sinema (Yabancı)",
+      platform: "HD Film Cehennemi (Türkçe Altyazılı)",
+      requiresJs: false,
     },
     {
       url: "https://filmakinesi.biz/platform/netflix",
+      altUrls: ["https://infilmizle.com/category/netflix/"],
+      type: "series",
+      category: "Yabancı Platformlar",
+      platform: "Netflix",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/disney",
+      altUrls: ["https://infilmizle.com/category/disney/"],
+      type: "series",
+      category: "Yabancı Platformlar",
+      platform: "Disney+",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/amazon-prime",
+      altUrls: ["https://infilmizle.com/category/amazon-prime/"],
+      type: "series",
+      category: "Yabancı Platformlar",
+      platform: "Prime Video",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/hbo-max",
+      altUrls: ["https://infilmizle.com/category/hbo-max/"],
+      type: "series",
+      category: "Yabancı Platformlar",
+      platform: "Max / HBO",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/apple-tv",
       altUrls: [
-        "https://filmakinesi.biz/platform/disney",
-        "https://filmakinesi.biz/platform/amazon-prime",
-        "https://filmakinesi.biz/platform/hbo-max",
-        "https://filmakinesi.biz/platform/apple-tv",
+        "https://www.hdfilmcehennemi.land/dizi/severance/",
+        "https://www.hdfilmcehennemi.land/dizi/silo/",
+        "https://www.hdfilmcehennemi.land/dizi/bad-monkey/",
+        "https://www.hdfilmcehennemi.land/dizi/ted-lasso/",
       ],
       type: "series",
       category: "Yabancı Platformlar",
-      platform: "Yabancı Dijital Platformlar",
-      requiresJs: true,
+      platform: "Apple TV+",
+      requiresJs: false,
     },
-    // --- YERLİ DİJİTAL PLATFORMLAR (TOD / beIN, D-Smart Go, Turkcell TV+, BluTV, Gain, Exxen, PuhuTV, Tabii) ---
     {
       url: "https://filmakinesi.biz/platform/tod",
-      altUrls: [
-        "https://filmakinesi.biz/platform/d-smart-go",
-        "https://filmakinesi.biz/platform/tv-plus",
-        "https://filmakinesi.biz/platform/blutv",
-        "https://filmakinesi.biz/platform/gain",
-        "https://filmakinesi.biz/platform/exxen",
-        "https://filmakinesi.biz/platform/tabii",
-      ],
       type: "series",
       category: "Yerli Platformlar",
-      platform: "Yerli Dijital Platformlar",
-      requiresJs: true,
+      platform: "TOD / beIN",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/tv-plus",
+      altUrls: ["https://tvplus.com.tr/dizi-izle"],
+      type: "series",
+      category: "Yerli Platformlar",
+      platform: "Turkcell TV+",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/blutv",
+      type: "series",
+      category: "Yerli Platformlar",
+      platform: "BluTV",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/exxen",
+      type: "series",
+      category: "Yerli Platformlar",
+      platform: "Exxen",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/gain",
+      altUrls: ["https://filmakinesi.biz/dizi/mahsun-j"],
+      type: "series",
+      category: "Yerli Platformlar",
+      platform: "Gain",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/tabii",
+      altUrls: ["https://www.tabii.com/tr"],
+      type: "series",
+      category: "Yerli Platformlar",
+      platform: "Tabii",
+      requiresJs: false,
+    },
+    {
+      url: "https://filmakinesi.biz/platform/puhutv",
+      type: "series",
+      category: "Yerli Platformlar",
+      platform: "PuhuTV",
+      requiresJs: false,
     },
     {
       url: "https://dizipal1601.com/",
@@ -1131,11 +1225,61 @@ export async function runTurkishMediaCrawler(
 
   const discoveredItemsMap = new Map<string, DiscoveredMediaItem>();
 
-  await pooled(targets, 4, async (target) => {
+  await pooled(targets, 8, async (target) => {
     try {
       const recon = await discoverCatalogAdaptive(target, maxPages, fetchHtmlWithPlaywrightFallback);
       pagesScanned += recon.pagesScanned;
       logs.push(...recon.logs);
+
+      const targetPlatformBrand = detectPlatformBrand(target.platform, target.url, target.platform, target.url);
+      const targetAudioHint: "dublaj" | "altyazili" | null = /turkce-dublaj/i.test(target.url)
+        ? "dublaj"
+        : /turkce-altyaz/i.test(target.url)
+        ? "altyazili"
+        : null;
+
+      if ((targetPlatformBrand && targetPlatformBrand !== "Ulusal TV") || targetAudioHint) {
+        const activeDb = getRawDb();
+        const nowEnrich = new Date().toISOString();
+        const enrichPlatStmt = targetPlatformBrand
+          ? activeDb.prepare(`
+              UPDATE autonomous_streams
+              SET platform_brand = COALESCE(platform_brand, ?),
+                  origin_scope = CASE WHEN ? IN ('TOD / beIN','D-Smart Go','Turkcell TV+','BluTV','Gain','Exxen','PuhuTV','Tabii') THEN 'yerli' ELSE 'yabanci' END,
+                  iptv_group = CASE WHEN platform_brand IS NULL THEN ? ELSE iptv_group END,
+                  updated_at = ?
+              WHERE status = 'active'
+                AND type IN ('movie', 'series')
+                AND rtrim(lower(coalesce(source_website, '')), '/') = rtrim(lower(?), '/')
+            `)
+          : null;
+        const enrichAudioStmt = targetAudioHint
+          ? activeDb.prepare(`
+              UPDATE autonomous_streams
+              SET audio_lang = ?,
+                  updated_at = ?
+              WHERE status = 'active'
+                AND type IN ('movie', 'series')
+                AND coalesce(audio_lang, 'orijinal') = 'orijinal'
+                AND rtrim(lower(coalesce(source_website, '')), '/') = rtrim(lower(?), '/')
+            `)
+          : null;
+        const grpPrefix = targetPlatformBrand && ["TOD / beIN", "D-Smart Go", "Turkcell TV+", "BluTV", "Gain", "Exxen", "PuhuTV", "Tabii"].includes(targetPlatformBrand)
+          ? `Yerli Platform · ${targetPlatformBrand}`
+          : targetPlatformBrand
+          ? `Yabancı Platform · ${targetPlatformBrand}`
+          : null;
+        withTransaction(activeDb, () => {
+          for (const item of recon.items) {
+            if (enrichPlatStmt && targetPlatformBrand && grpPrefix) {
+              enrichPlatStmt.run(targetPlatformBrand, targetPlatformBrand, grpPrefix, nowEnrich, item.url);
+            }
+            if (enrichAudioStmt && targetAudioHint) {
+              enrichAudioStmt.run(targetAudioHint, nowEnrich, item.url);
+            }
+          }
+        });
+      }
 
       const toEnqueue: Array<{ url: string; referer: string; depth: number; idPrefix: string }> = [];
       for (const item of recon.items) {
@@ -1237,13 +1381,26 @@ export async function runVodWorker(batchSize?: number): Promise<{
     }
   } catch {}
 
-  // Select queued VOD jobs balanced evenly across all portals so no broadcaster/Yeşilçam/platform is starved
+  // Select queued VOD jobs balanced evenly across ALL platforms, language tracks & portals
   const portalPatterns = [
-    "%yesilcamtv%",
-    "%fullhdfilmizlesene%yesilcam%",
-    "%filmcehennemi%/yerli-film%",
+    "%hdfilmcehennemi%/bolum/severance%",
+    "%hdfilmcehennemi%/bolum/silo%",
+    "%hdfilmcehennemi%/bolum/bad-monkey%",
+    "%hdfilmcehennemi%/bolum/ted-lasso%",
+    "%filmakinesi%/platform/apple-tv%",
+    "%filmakinesi%/platform/exxen%",
+    "%filmakinesi%/platform/blutv%",
+    "%filmakinesi%/platform/disney%",
+    "%filmakinesi%/platform/tv-plus%",
+    "%filmakinesi%/platform/tod%",
+    "%filmakinesi%/platform/gain%",
+    "%filmakinesi%/platform/tabii%",
+    "%filmakinesi%/platform/puhutv%",
+    "%filmcehennemi%altyazi%",
+    "%filmakinesi%/sezon-%/bolum-%",
     "%filmakinesi%/platform/%",
     "%filmakinesi%",
+    "%filmcehennemi%/yerli-film%",
     "%trdiziizle%",
     "%showtv%/programlar%",
     "%showtv%",
@@ -1265,8 +1422,9 @@ export async function runVodWorker(batchSize?: number): Promise<{
     "%ddizi%",
     "%kanald%",
     "%atv%",
+    "%yesilcamtv%",
   ];
-  const perPortalQuota = Math.max(2, Math.ceil(effectiveBatch / 6));
+  const perPortalQuota = Math.max(1, Math.min(3, Math.ceil(effectiveBatch / 14)));
   const pickedMap = new Map<string, { id: string; url: string; referer?: string; depth: number; attempts: number }>();
   const nowIso = new Date().toISOString();
 
@@ -1277,7 +1435,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
       FROM crawl_jobs
       WHERE status = 'queued'
         AND (next_retry_at IS NULL OR next_retry_at <= ?)
-        AND url LIKE ?
+        AND (url LIKE ? OR coalesce(referer, '') LIKE ?)
         AND url NOT LIKE '%/wp-json/%'
         AND url NOT LIKE '%oembed%'
         AND url NOT LIKE '%/account/%'
@@ -1288,12 +1446,23 @@ export async function runVodWorker(batchSize?: number): Promise<{
         AND url NOT LIKE '%/yil/%'
         AND url NOT LIKE '%/tur/%'
         AND url NOT LIKE '%/kategori/%'
+        AND url NOT LIKE '%/oyuncular%'
+        AND url NOT LIKE '%/galeri%'
+        AND url NOT LIKE '%/biyografi%'
+        AND url NOT LIKE '%tntkisa%'
+        AND url NOT LIKE '%/shorts%'
+        AND url NOT LIKE '%/kesfet%'
+        AND url NOT LIKE '%/takvim%'
+        AND url NOT LIKE '%/forum%'
       ORDER BY
+        attempts ASC,
         CASE
-          WHEN (url LIKE '%/film/%' OR url LIKE '%/filmlerss/%') AND url NOT LIKE '%/diziler/%' THEN 0
-          WHEN (url LIKE '%/izle/%' OR url LIKE '%-bolum%' OR url LIKE '%/player/%') AND url NOT LIKE '%/diziler/%' THEN 1
-          WHEN (url LIKE '%-izle%' OR url LIKE '%-detay%' OR url LIKE '%infilmizle.com/%' OR url LIKE '%hdonlineizle.com/%' OR url LIKE '%filmmakinesi.%') AND url NOT LIKE '%/diziler/%' THEN 2
-          ELSE 3
+          WHEN id LIKE 'vod_ep%' OR url LIKE '%/sezon-%/bolum-%' OR coalesce(referer, '') LIKE '%turkce-altyaz%' THEN 0
+          WHEN coalesce(referer, '') LIKE '%/platform/%' AND (url LIKE '%/film/%' OR url LIKE '%/dizi/%') THEN 1
+          WHEN (url LIKE '%/film/%' OR url LIKE '%/filmlerss/%') AND url NOT LIKE '%/diziler/%' THEN 2
+          WHEN (url LIKE '%/izle/%' OR url LIKE '%-bolum%' OR url LIKE '%/player/%') AND url NOT LIKE '%/diziler/%' THEN 3
+          WHEN (url LIKE '%-izle%' OR url LIKE '%-detay%' OR url LIKE '%infilmizle.com/%' OR url LIKE '%hdonlineizle.com/%' OR url LIKE '%filmmakinesi.%' OR url LIKE '%filmakinesi.%') AND url NOT LIKE '%/diziler/%' THEN 4
+          ELSE 5
         END ASC,
         created_at DESC
       LIMIT ?
@@ -1301,7 +1470,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
 
     for (const pat of portalPatterns) {
       if (pickedMap.size >= effectiveBatch) break;
-      const rows = perPortalStmt.all(nowIso, pat, perPortalQuota) as Array<{ id: string; url: string; referer?: string; depth: number; attempts: number }>;
+      const rows = perPortalStmt.all(nowIso, pat, pat, perPortalQuota) as Array<{ id: string; url: string; referer?: string; depth: number; attempts: number }>;
       for (const r of rows) {
         if (!pickedMap.has(r.id) && pickedMap.size < effectiveBatch) {
           pickedMap.set(r.id, r);
@@ -1324,6 +1493,11 @@ export async function runVodWorker(batchSize?: number): Promise<{
           AND url NOT LIKE '%/arsiv%'
           AND url NOT LIKE '%eski-diziler%'
           AND url NOT LIKE '%/dizi-tv%'
+          AND url NOT LIKE '%/oyuncular%'
+          AND url NOT LIKE '%/galeri%'
+          AND url NOT LIKE '%/biyografi%'
+          AND url NOT LIKE '%tntkisa%'
+          AND url NOT LIKE '%/shorts%'
           AND (
             url LIKE '%/izle/%'
             OR url LIKE '%-izle%'
@@ -1386,7 +1560,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
     return { processed: 0, streamsFound: 0, errors: 0, logs };
   }
 
-  await pooled(jobs, 2, async (job) => {
+  await pooled(jobs, 4, async (job) => {
     processed++;
     try {
       const safeListingRef = (() => {
@@ -1432,7 +1606,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
       const refUrlLower = (job.referer || "").toLowerCase();
       const jobUrlLower = effectiveJobUrl.toLowerCase();
       const isMovie =
-        (jobUrlLower.includes("film") ||
+        (jobUrlLower.includes("/film/") ||
           jobUrlLower.includes("movie") ||
           jobUrlLower.includes("yesilcamtv") ||
           jobUrlLower.includes("filmcehennemi") ||
@@ -1443,7 +1617,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
           jobUrlLower.includes("filmakinesi")) &&
         !jobUrlLower.includes("/dizi/") &&
         !jobUrlLower.includes("/bolum/") &&
-        !jobUrlLower.includes("-bolum") &&
+        (!jobUrlLower.includes("-bolum") || jobUrlLower.includes("/film/")) &&
         !jobUrlLower.includes("sezon");
       const isProgramUrl = jobUrlLower.includes("/programlar/") || jobUrlLower.includes("/program-izle/");
       const mediaType: "movie" | "series" | "program" = isMovie ? "movie" : isProgramUrl ? "program" : "series";
@@ -1562,13 +1736,40 @@ export async function runVodWorker(batchSize?: number): Promise<{
       const audioHeadTitle = (htmlText || "").match(/<title[^>]*>([^<]{1,250})<\/title>/i)?.[1] || "";
       const audioH1 = (htmlText || "").match(/<h1[^>]*>([\s\S]{1,250}?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, " ") || "";
       const audioOgTitle = (htmlText || "").match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']{1,250})["']/i)?.[1] || "";
-      const pageAudioSample = `${pageTitle} ${audioHeadTitle} ${audioH1} ${audioOgTitle} ${effectiveJobUrl} ${job.referer || ""}`.toLowerCase();
-      const pageAudioHint: "dublaj" | "altyazili" | null =
-        /türkçe\s*dublaj|turkce\s*dublaj|turkce-dublaj/i.test(pageAudioSample)
-          ? "dublaj"
-          : /türkçe\s*altyaz[ıi]l[ıi]|turkce\s*altyaz[ıi]l[ıi]|turkce-altyazi/i.test(pageAudioSample)
+      const playerBarMatch = (htmlText || "").match(/<(?:div|section)[^>]+class=["'][^"']*(?:video|player|alternatif|source|dil)[^"']*["'][^>]*>([\s\S]{1,2800})/i);
+      const playerActiveTab = (playerBarMatch?.[1] || "").match(/<(?:a|button|li)[^>]+class=["'][^"']*(?:selected|active)[^"']*["'][^>]*>([\s\S]{1,120}?)<\/(?:a|button|li)>/i)?.[1]?.replace(/<[^>]+>/g, " ") || "";
+      const playerSectionText = (playerBarMatch?.[1] || "").replace(/<nav[\s\S]*?<\/nav>/gi, " ").replace(/<[^>]+>/g, " ");
+      const pageAudioSample = `${pageTitle} ${audioHeadTitle} ${audioH1} ${audioOgTitle} ${playerActiveTab} ${effectiveJobUrl} ${job.referer || ""}`.toLowerCase();
+      let pageAudioHint: "dublaj" | "altyazili" | null =
+        /türkçe\s*altyaz[ıi]|turkce\s*altyaz[ıi]|turkce-altyazi|tr-altyazi/i.test(pageAudioSample)
           ? "altyazili"
+          : /türkçe\s*dublaj|turkce\s*dublaj|turkce-dublaj|tr-dublaj/i.test(pageAudioSample)
+          ? "dublaj"
           : null;
+      if (!pageAudioHint && playerSectionText) {
+        const hasPlayerAlt = /türkçe\s*altyaz[ıi]/i.test(playerSectionText);
+        const hasPlayerDub = /türkçe\s*dublaj/i.test(playerSectionText);
+        if (hasPlayerAlt && !hasPlayerDub) pageAudioHint = "altyazili";
+        else if (hasPlayerDub && !hasPlayerAlt) pageAudioHint = "dublaj";
+      }
+
+      // Detect platform brand badges / tags embedded inside portal HTML metadata & breadcrumbs (excluding header/nav/footer)
+      const htmlPlatformSample = (htmlText || "")
+        .slice(0, 36000)
+        .replace(/<(?:script|style|nav|header|footer)[\s\S]*?<\/(?:script|style|nav|header|footer)>/gi, " ")
+        .toLowerCase();
+      const pagePlatformHint =
+        detectPlatformBrand(pageTitle, effectiveJobUrl, sourceName, `${job.referer || ""} ${resolvedCategory}`, resolvedCategory, resolvedMediaType) ||
+        detectPlatformBrand(
+          `${audioHeadTitle} ${audioOgTitle} ${
+            htmlPlatformSample.match(/(netflix|disney\s*\+|prime\s*video|amazon\s*prime|hbo\s*max|apple\s*tv\+?|blutv|exxen|gain\.tv|puhutv|tabii|tod\s*tv|d-smart\s*go|turkcell\s*tv\+?)/i)?.[1] || ""
+          }`,
+          effectiveJobUrl,
+          sourceName,
+          job.referer || "",
+          resolvedCategory,
+          resolvedMediaType
+        );
 
       if (
         resolvedCategory === "Türk Sineması" &&
@@ -1581,16 +1782,75 @@ export async function runVodWorker(batchSize?: number): Promise<{
         resolvedCategory = "Sinema (Yabancı)";
       }
 
-      if (!isStrictMovieOrSeriesItem(pageTitle, effectiveJobUrl)) {
+      if (
+        isKanalDHomepageOrShortUrl(effectiveJobUrl, pageTitle) ||
+        isVerticalVideoUrl(effectiveJobUrl) ||
+        !isStrictMovieOrSeriesItem(pageTitle, effectiveJobUrl)
+      ) {
         getRawDb().prepare(
-          "UPDATE crawl_jobs SET status = 'skipped', error = 'Kısa video / fragman / müzik elendi', finished_at = ? WHERE id = ?"
+          "UPDATE crawl_jobs SET status = 'skipped', error = 'Dikey video / Kanal D anasayfa / kısa video elendi', finished_at = ? WHERE id = ?"
         ).run(new Date().toISOString(), job.id);
-        logs.push(`Atlandı (Kısa video / fragman / müzik): "${pageTitle}"`);
+        logs.push(`Atlandı (Dikey / Anasayfa / Kısa video): "${pageTitle}"`);
         return;
+      }
+
+      // Discover & enqueue FULL episode range (Sezon 1 Bölüm 1 -> Son Bölüm) BEFORE Playwright escalation
+      let enqueuedEpisodesCount = 0;
+      if (htmlText && (job.depth ?? 0) < 3 && (resolvedMediaType === "series" || resolvedMediaType === "program" || /dizi|bolum|sezon|tum_bolumler|tanitim|programlar/i.test(job.url))) {
+        const portalHost = new URL(job.url).hostname.replace(/^www\./, "");
+        const epMatches = Array.from(htmlText.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>/gi));
+        const epCandidates: Array<{ url: string; sortKey: number }> = [];
+        const seenEp = new Set<string>();
+        for (const em of epMatches) {
+          const href = em[1];
+          if (!href || !/bolum|izle|sezon|season|part|tum_bolumler|tum-bolumler|activeSeasonNumber/i.test(href) || isShortOrTrailer("", href)) continue;
+          try {
+            const epUrlObj = new URL(href, job.url);
+            epUrlObj.hash = "";
+            epUrlObj.searchParams.delete("yorum");
+            const absEp = epUrlObj.toString();
+            const epHost = epUrlObj.hostname.replace(/^www\./, "");
+            if (epHost !== portalHost || absEp === job.url || seenEp.has(absEp)) continue;
+            if (/\/fragman\/|fragmani/i.test(absEp)) continue;
+            seenEp.add(absEp);
+            const sMatch = absEp.match(/(\d{1,2})[-_]?sezon|sezon[-_=](\d{1,2})|season=(\d{1,2})|activeSeasonNumber=(\d{1,2})/i);
+            const eMatch = absEp.match(/(\d{1,4})[-_]?bolum|bolum[-_]?(\d{1,4})|\/bolum\/(\d{1,4})/i);
+            const seasonNum = sMatch ? parseInt(sMatch[1] || sMatch[2] || sMatch[3] || sMatch[4], 10) : 1;
+            const epNum = eMatch ? parseInt(eMatch[1] || eMatch[2] || eMatch[3], 10) : 9999;
+            epCandidates.push({ url: absEp, sortKey: seasonNum * 10000 + epNum });
+          } catch {}
+        }
+        // Sort ascending from Episode 1 -> Latest Episode and enqueue up to 200 episodes
+        epCandidates.sort((a, b) => a.sortKey - b.sortKey);
+        const epQueue = epCandidates.slice(0, 200).map((c) => ({
+          url: c.url,
+          referer: job.referer || job.url,
+          depth: (job.depth ?? 0) + 1,
+          idPrefix: "vod_ep",
+        }));
+        if (epQueue.length > 0) {
+          enqueueCrawlJobs(epQueue);
+          enqueuedEpisodesCount = epQueue.length;
+        }
       }
 
       // First try picking the highest-resolution Full HD stream from statically extracted URLs + sibling 1080p expansions
       let bestPick = await selectBestFullHdStream(streamUrls, effectiveJobUrl, pageTitle, extraHeadersByUrl);
+
+      // Fast-path series index pages (/dizi/gibi, /dizi/severance/) that have no direct player yet just queued playable episodes
+      const isSeriesLandingOnly =
+        !bestPick &&
+        !isBlockedOrEmpty &&
+        enqueuedEpisodesCount >= 2 &&
+        !/bolum[-_]?\d+|\/bolum\/|episode/i.test(effectiveJobUrl);
+
+      if (isSeriesLandingOnly) {
+        getRawDb().prepare(
+          "UPDATE crawl_jobs SET status = 'done', finished_at = ?, error = NULL WHERE id = ?"
+        ).run(new Date().toISOString(), job.id);
+        logs.push(`Dizi Bölümleri Kuyruğa Alındı [${pageTitle}]: ${enqueuedEpisodesCount} bölüm`);
+        return;
+      }
 
       // If JS player/WAF prevented static extraction OR best static resolution is < 1080p, escalate to Playwright CDP Chromium
       const shouldEscalatePlaywright =
@@ -1620,43 +1880,6 @@ export async function runVodWorker(batchSize?: number): Promise<{
         }
       }
 
-      // Always discover & enqueue FULL episode range (Sezon 1 Bölüm 1 -> Son Bölüm) for any series or TV program page
-      if (htmlText && (job.depth ?? 0) < 3 && (resolvedMediaType === "series" || resolvedMediaType === "program" || /dizi|bolum|sezon|tum_bolumler|tanitim|programlar/i.test(job.url))) {
-        const portalHost = new URL(job.url).hostname.replace(/^www\./, "");
-        const epMatches = Array.from(htmlText.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>/gi));
-        const epCandidates: Array<{ url: string; sortKey: number }> = [];
-        const seenEp = new Set<string>();
-        for (const em of epMatches) {
-          const href = em[1];
-          if (!href || !/bolum|izle|sezon|season|part|tum_bolumler|tum-bolumler|activeSeasonNumber/i.test(href) || isShortOrTrailer("", href)) continue;
-          try {
-            const epUrlObj = new URL(href, job.url);
-            epUrlObj.hash = "";
-            const absEp = epUrlObj.toString();
-            const epHost = epUrlObj.hostname.replace(/^www\./, "");
-            if (epHost !== portalHost || absEp === job.url || seenEp.has(absEp)) continue;
-            if (/\/fragman\/|fragmani/i.test(absEp)) continue;
-            seenEp.add(absEp);
-            const sMatch = absEp.match(/(\d{1,2})[-_]?sezon|sezon[-_=](\d{1,2})|season=(\d{1,2})|activeSeasonNumber=(\d{1,2})/i);
-            const eMatch = absEp.match(/(\d{1,4})[-_]?bolum|bolum[-_]?(\d{1,4})|\/bolum\/(\d{1,4})/i);
-            const seasonNum = sMatch ? parseInt(sMatch[1] || sMatch[2] || sMatch[3] || sMatch[4], 10) : 1;
-            const epNum = eMatch ? parseInt(eMatch[1] || eMatch[2] || eMatch[3], 10) : 9999;
-            epCandidates.push({ url: absEp, sortKey: seasonNum * 10000 + epNum });
-          } catch {}
-        }
-        // Sort ascending from Episode 1 -> Latest Episode and enqueue up to 200 episodes
-        epCandidates.sort((a, b) => a.sortKey - b.sortKey);
-        const epQueue = epCandidates.slice(0, 200).map((c) => ({
-          url: c.url,
-          referer: job.referer || job.url,
-          depth: (job.depth ?? 0) + 1,
-          idPrefix: "vod_ep",
-        }));
-        if (epQueue.length > 0) {
-          enqueueCrawlJobs(epQueue);
-        }
-      }
-
       if (!bestPick && isBlockedOrEmpty) {
         const retryState = scheduleJobRetryOrDead({
           id: job.id,
@@ -1673,9 +1896,15 @@ export async function runVodWorker(batchSize?: number): Promise<{
       if (bestPick) {
         const sUrl = bestPick.url;
         const val = bestPick.val;
-        if (isBlockedMediaDomainOrUrl(sUrl, sourceName, resolvedCategory) || isNonPlayableEmbedUrl(sUrl)) {
+        if (
+          val.isVertical ||
+          isVerticalVideoUrl(sUrl) ||
+          isKanalDHomepageOrShortUrl(sUrl, pageTitle) ||
+          isBlockedMediaDomainOrUrl(sUrl, sourceName, resolvedCategory) ||
+          isNonPlayableEmbedUrl(sUrl)
+        ) {
           getRawDb().prepare(
-            "UPDATE crawl_jobs SET status = 'skipped', error = 'Engellenen veya doğrudan oynatılamayan URL atlandı', finished_at = ? WHERE id = ?"
+            "UPDATE crawl_jobs SET status = 'skipped', error = 'Dikey video veya doğrudan oynatılamayan URL atlandı', finished_at = ? WHERE id = ?"
           ).run(new Date().toISOString(), job.id);
           return;
         }
@@ -1763,7 +1992,8 @@ export async function runVodWorker(batchSize?: number): Promise<{
         const detectedAudioLang =
           aiVerdict.audioLang && aiVerdict.audioLang !== "orijinal"
             ? aiVerdict.audioLang
-            : pageAudioHint ||
+            : val.audioTrackLang ||
+              pageAudioHint ||
               (vodMeta.audioLang !== "orijinal" ? vodMeta.audioLang : null) ||
               detectVodAudioLanguage(
                 admittedTitle,
@@ -1776,12 +2006,14 @@ export async function runVodWorker(batchSize?: number): Promise<{
         const detectedPlatformBrand =
           aiVerdict.platformBrand ||
           vodMeta.platformBrand ||
+          pagePlatformHint ||
           detectPlatformBrand(
             admittedTitle,
             sUrl,
             sourceName,
             job.referer || effectiveJobUrl,
-            admittedCategory
+            admittedCategory,
+            admittedType
           );
         const isTurkishOrigin =
           admittedType === "news" ||
@@ -1859,7 +2091,7 @@ export async function runVodWorker(batchSize?: number): Promise<{
                  broadcaster = COALESCE(broadcaster, ?),
                  season_number = COALESCE(season_number, ?),
                  episode_number = COALESCE(episode_number, ?),
-                 audio_lang = COALESCE(audio_lang, ?),
+                 audio_lang = CASE WHEN ? IN ('dublaj', 'altyazili') THEN ? ELSE COALESCE(audio_lang, ?) END,
                  platform_brand = COALESCE(platform_brand, ?),
                  origin_scope = COALESCE(origin_scope, ?),
                  media_kind = COALESCE(media_kind, ?),
@@ -1884,6 +2116,8 @@ export async function runVodWorker(batchSize?: number): Promise<{
             vodMeta.broadcaster || sourceName,
             vodMeta.seasonNumber,
             vodMeta.episodeNumber,
+            detectedAudioLang,
+            detectedAudioLang,
             detectedAudioLang,
             detectedPlatformBrand,
             vodMeta.originScope,

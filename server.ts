@@ -1,4 +1,5 @@
 import express from "express";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getRawDb, getJournalMode, closeRawDb } from "./src/lib/db";
@@ -259,12 +260,45 @@ async function startServer() {
   });
 
   // ------------------------------------------------------------------
-  // 4. Vite Dev Server vs Production Static Files
+  // 4. Built dist/ Bundle (Fast, Low-Request) vs Vite Dev Middleware
   // ------------------------------------------------------------------
   const isProd = process.env.NODE_ENV === "production";
+  const hmrDisabled = process.env.DISABLE_HMR !== "false";
+  const distPath = path.resolve(__dirname, "dist");
+  const distIndex = path.join(distPath, "index.html");
 
-  if (!isProd) {
-    const hmrDisabled = process.env.DISABLE_HMR !== "false";
+  const isDistFresh = (): boolean => {
+    try {
+      if (!fs.existsSync(distIndex)) return false;
+      const distMtime = fs.statSync(distIndex).mtimeMs;
+      const watchFiles = [
+        path.resolve(__dirname, "index.html"),
+        path.resolve(__dirname, "src/App.tsx"),
+        path.resolve(__dirname, "src/main.tsx"),
+        path.resolve(__dirname, "src/index.css"),
+      ];
+      for (const f of watchFiles) {
+        if (fs.existsSync(f) && fs.statSync(f).mtimeMs > distMtime) return false;
+      }
+      const compDir = path.resolve(__dirname, "src/components");
+      if (fs.existsSync(compDir)) {
+        for (const entry of fs.readdirSync(compDir)) {
+          if (entry.endsWith(".tsx") || entry.endsWith(".ts")) {
+            const p = path.join(compDir, entry);
+            if (fs.statSync(p).mtimeMs > distMtime) return false;
+          }
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const serveBuiltDist = isProd || (hmrDisabled && process.env.FORCE_VITE_DEV !== "1" && isDistFresh());
+
+  if (!serveBuiltDist) {
+    app.use("/assets", express.static(path.resolve(__dirname, "public/assets"), { maxAge: "7d" }));
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: {
@@ -277,10 +311,25 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+    console.log(`[Core Stream Engine] Serving pre-built dist bundle (low-request mode, prod=${isProd}).`);
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders(res, filePath) {
+          const norm = filePath.replace(/\\/g, "/");
+          if (/\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(js|css)$/.test(norm)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          } else if (/\.(webp|png|jpg|jpeg|svg|ico|woff2?)$/i.test(norm)) {
+            res.setHeader("Cache-Control", "public, max-age=604800");
+          } else if (norm.endsWith(".html")) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      })
+    );
+    app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
+      res.sendFile(distIndex);
     });
   }
 

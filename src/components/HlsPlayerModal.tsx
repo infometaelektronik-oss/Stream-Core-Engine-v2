@@ -176,24 +176,27 @@ export const HlsPlayerModal: React.FC<{
 
     const stallTimer = setTimeout(() => {
       if (video.readyState < 2) {
-        advanceOrFail('Yayın kaynağı yanıt vermedi (6sn zaman aşımı).');
+        advanceOrFail('Yayın kaynağı yanıt vermedi (3.5sn zaman aşımı).');
       }
-    }, 6500);
+    }, 3500);
 
     if (isHls && Hls.isSupported()) {
       let destroyed = false;
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        startFragPrefetch: true,
         capLevelToPlayerSize: false,
         startLevel: -1,
+        maxBufferLength: 12,
+        maxMaxBufferLength: 24,
         abrEwmaDefaultEstimate: 15_000_000,
         abrBandWidthFactor: 0.95,
         abrBandWidthUpFactor: 0.85,
-        manifestLoadingTimeOut: 7000,
+        manifestLoadingTimeOut: 4500,
         manifestLoadingMaxRetry: 1,
-        fragLoadingTimeOut: 9000,
-        fragLoadingMaxRetry: 2,
+        fragLoadingTimeOut: 6000,
+        fragLoadingMaxRetry: 1,
       });
       hlsRef.current = hls;
 

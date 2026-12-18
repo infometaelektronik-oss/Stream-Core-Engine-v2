@@ -7,6 +7,9 @@ export default defineConfig(() => {
   const hmrDisabled = process.env.DISABLE_HMR !== 'false';
   return {
     plugins: [react(), tailwindcss()],
+    optimizeDeps: {
+      include: ["react", "react-dom", "lucide-react", "hls.js", "clsx", "tailwind-merge"],
+    },
     resolve: {
       alias: {
         'next/server': path.resolve(import.meta.dirname, './src/utils/next-shim.ts'),

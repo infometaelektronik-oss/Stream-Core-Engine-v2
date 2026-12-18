@@ -30,6 +30,7 @@ interface Props {
 }
 
 const DIGITAL_PLATFORM_BRANDS = new Set([
+  "Ulusal TV",
   "Netflix",
   "TOD / beIN",
   "D-Smart Go",
@@ -48,14 +49,41 @@ const DIGITAL_PLATFORM_BRANDS = new Set([
 function getSeriesGroupKey(title: string): string {
   return (
     (title || "")
-      .replace(/\b\d+\.\s*Sezon\s*\d+\.\s*B[oö]l[uü]m.*$/i, "")
-      .replace(/\b\d+\.\s*B[oö]l[uü]m.*$/i, "")
+      .replace(/^(?:program[iıİI]?|dizi(?:si)?|film)\s*[iıİI]zle\s*[–\-—:]\s*/gi, "")
+      .replace(/\s*\(?\s*engelsiz(?:\s+[iıİI]zle)?\s*\)?/gi, "")
+      .replace(/\b(?:yeni\s+b[oö]l[uü]m|t[uü]m\s+b[oö]l[uü]m|program[iıİI]?)\s+[iıİI]zle\b/gi, "")
+      .replace(/\b\d+\.?\s*Sezon\b.*$/i, "")
+      .replace(/\b\d+\.?\s*B[oö]l[uü]m.*$/i, "")
       .replace(/\bS\d+\s*E\d+.*$/i, "")
-      .replace(/\b(?:Full HD|1080p|720p|Türkçe Dublaj|Türkçe Altyazılı|İzle|Tek Parça)\b/gi, "")
+      .replace(/\(\s*(?:19|20)\d{2}\s*\)\s*$/g, "")
+      .replace(/\s*[–\-:|]\s*(?:Dizi|Film|Series|Full HD|HD)\s*$/i, "")
+      .replace(/\b(?:Full HD|1080p|720p|Türkçe Dublaj|Türkçe Altyazılı|[iıİI]zle|Tek Parça)\b/gi, "")
       .replace(/[–\-:|]+\s*$/g, "")
       .replace(/\s+/g, " ")
       .trim() || title
   );
+}
+
+function getMovieDedupKey(s: StreamItem): string {
+  const norm = (s.title || "")
+    .toLowerCase()
+    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, "")
+    .replace(/\b(?:full hd|1080p|720p|türkçe dublaj|türkçe altyazılı|izle|tek parça)\b/gi, "")
+    .replace(/[^a-z0-9çğıöşü]+/g, "");
+  return `${norm}_${s.audio_lang || ""}`;
+}
+
+function getVodAudioBadgeMeta(lang?: string | null): { label: string; cls: string } {
+  if (lang === "dublaj") {
+    return { label: "Türkçe Dublaj", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-400/30" };
+  }
+  if (lang === "altyazili") {
+    return { label: "Türkçe Altyazılı", cls: "bg-blue-500/15 text-blue-300 border-blue-400/30" };
+  }
+  if (lang === "yerli") {
+    return { label: "Yerli Yapım", cls: "bg-slate-500/20 text-slate-300 border-slate-400/25" };
+  }
+  return { label: "⚠ Orijinal Dil", cls: "bg-amber-500/15 text-amber-300 border-amber-400/35" };
 }
 
 export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Props) {
@@ -94,6 +122,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
   };
 
   const isDigitalPlatform = DIGITAL_PLATFORM_BRANDS.has(platformFilter);
+  const isUlusalSelected = platformFilter === "Ulusal TV" || broadcasterFilter !== "all";
 
   const loadVodData = async (forceRefresh = false) => {
     setLoading(true);
@@ -102,15 +131,19 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
         api.getVodOverview(forceRefresh),
         api.listVodStreams({
           type: typeFilter !== "all" ? typeFilter : undefined,
-          seriesScope: typeFilter === "series" && !isDigitalPlatform ? "turkish" : undefined,
+          seriesScope:
+            platformFilter === "Ulusal TV" || broadcasterFilter !== "all" || (typeFilter === "series" && !isDigitalPlatform)
+              ? "turkish"
+              : undefined,
+          platformGroup: platformFilter === "Ulusal TV" ? "ulusal_tv" : undefined,
           platform: platformFilter !== "all" && !isDigitalPlatform ? platformFilter : undefined,
-          platformBrand: isDigitalPlatform ? platformFilter : undefined,
+          platformBrand: isDigitalPlatform && platformFilter !== "Ulusal TV" ? platformFilter : undefined,
           broadcaster: broadcasterFilter !== "all" ? broadcasterFilter : undefined,
           audioLang: audioLangFilter !== "all" ? audioLangFilter : undefined,
           sort: sortOrder,
-          cinemaGroup: "non_turkish",
+          cinemaGroup: isDigitalPlatform || isUlusalSelected ? undefined : "non_turkish",
           q: q || undefined,
-          limit: 500,
+          limit: 2500,
           offset: 0,
           forceRefresh,
         }),
@@ -132,15 +165,19 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
     try {
       const res = await api.listVodStreams({
         type: typeFilter !== "all" ? typeFilter : undefined,
-        seriesScope: typeFilter === "series" && !isDigitalPlatform ? "turkish" : undefined,
+        seriesScope:
+          platformFilter === "Ulusal TV" || broadcasterFilter !== "all" || (typeFilter === "series" && !isDigitalPlatform)
+            ? "turkish"
+            : undefined,
+        platformGroup: platformFilter === "Ulusal TV" ? "ulusal_tv" : undefined,
         platform: platformFilter !== "all" && !isDigitalPlatform ? platformFilter : undefined,
-        platformBrand: isDigitalPlatform ? platformFilter : undefined,
+        platformBrand: isDigitalPlatform && platformFilter !== "Ulusal TV" ? platformFilter : undefined,
         broadcaster: broadcasterFilter !== "all" ? broadcasterFilter : undefined,
         audioLang: audioLangFilter !== "all" ? audioLangFilter : undefined,
         sort: sortOrder,
-        cinemaGroup: "non_turkish",
+        cinemaGroup: isDigitalPlatform || isUlusalSelected ? undefined : "non_turkish",
         q: q || undefined,
-        limit: 500,
+        limit: 2500,
         offset: streams.length,
       });
       const next = res.streams || [];
@@ -168,11 +205,15 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
   }, []);
 
   useEffect(() => {
+    void loadVodData();
+  }, [typeFilter, platformFilter, broadcasterFilter, audioLangFilter, sortOrder]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
-      loadVodData();
-    }, 200);
+      void loadVodData();
+    }, q ? 140 : 0);
     return () => clearTimeout(timer);
-  }, [typeFilter, platformFilter, broadcasterFilter, audioLangFilter, sortOrder, q]);
+  }, [q]);
 
   const handleRunVodWorker = async () => {
     setRunningVodWorker(true);
@@ -242,7 +283,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
   const handleResolvePosters = async () => {
     setResolvingPosters(true);
     try {
-      const res = await api.resolveVodPosters(50);
+      const res = await api.resolveVodPosters(150);
       showToast(
         `Afişler güncellendi: ${res.checked} içerik kontrol edildi, ${res.resolved} özgün poster eşlendi.`,
         "ok"
@@ -255,8 +296,9 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
     }
   };
 
-  const { movieItems, groupedSeriesItems } = useMemo(() => {
+  const { movieItems, groupedSeriesItems, dedupedGridItems } = useMemo(() => {
     const movies: StreamItem[] = [];
+    const seenMovies = new Set<string>();
     const seriesMap = new Map<
       string,
       {
@@ -264,6 +306,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
         name: string;
         broadcaster: string | null;
         platform: string | null;
+        audioLang: string | null;
         poster: string | null;
         seasons: Map<number, StreamItem[]>;
         totalEpisodes: number;
@@ -272,7 +315,11 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
 
     for (const s of streams) {
       if (s.type === "movie") {
-        movies.push(s);
+        const mKey = getMovieDedupKey(s);
+        if (!seenMovies.has(mKey)) {
+          seenMovies.add(mKey);
+          movies.push(s);
+        }
         continue;
       }
       const base = getSeriesGroupKey(s.title);
@@ -283,6 +330,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
           name: base,
           broadcaster: s.broadcaster || null,
           platform: s.platform_brand || null,
+          audioLang: s.audio_lang || null,
           poster: s.poster_image_url || null,
           seasons: new Map<number, StreamItem[]>(),
           totalEpisodes: 0,
@@ -292,21 +340,30 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
       if (!grp.poster && s.poster_image_url) grp.poster = s.poster_image_url;
       if (!grp.broadcaster && s.broadcaster) grp.broadcaster = s.broadcaster;
       if (!grp.platform && s.platform_brand) grp.platform = s.platform_brand;
+      if (!grp.audioLang && s.audio_lang) grp.audioLang = s.audio_lang;
       const sNum = s.season_number && s.season_number > 0 ? s.season_number : 1;
       if (!grp.seasons.has(sNum)) grp.seasons.set(sNum, []);
-      grp.seasons.get(sNum)!.push(s);
-      grp.totalEpisodes += 1;
+      const seasonList = grp.seasons.get(sNum)!;
+      const epNum = s.episode_number ?? null;
+      const dupEp = epNum !== null && seasonList.some((x) => x.episode_number === epNum);
+      if (!dupEp) {
+        seasonList.push(s);
+        grp.totalEpisodes += 1;
+      }
     }
 
+    const flatGrid: StreamItem[] = [...movies];
     for (const grp of seriesMap.values()) {
       for (const eps of grp.seasons.values()) {
         eps.sort((a, b) => (a.episode_number || 9999) - (b.episode_number || 9999) || a.title.localeCompare(b.title, "tr"));
+        flatGrid.push(...eps);
       }
     }
 
     return {
       movieItems: movies,
       groupedSeriesItems: Array.from(seriesMap.values()).sort((a, b) => b.totalEpisodes - a.totalEpisodes),
+      dedupedGridItems: flatGrid,
     };
   }, [streams]);
 
@@ -540,6 +597,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
               className="rounded-xl border border-white/15 bg-black/65 backdrop-blur-md px-3 py-1.5 text-xs text-slate-200 outline-none font-mono focus:border-emerald-500/50"
             >
               <option value="all">Tüm Platformlar</option>
+              <option value="Ulusal TV">Ulusal TV (Tüm Kanallar)</option>
               <option value="Netflix">Netflix</option>
               <option value="TOD / beIN">TOD / beIN</option>
               <option value="D-Smart Go">D-Smart Go</option>
@@ -678,7 +736,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
       </div>
 
       {/* Main Content Area: Grid Mode vs Table Mode */}
-      {loading ? (
+      {loading && streams.length === 0 ? (
         <div className="py-24 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-3">
           <Loader2 className="w-8 h-8 animate-spin text-emerald-400" />
           <span className="font-medium text-slate-300">Film ve dizi arşivi yükleniyor…</span>
@@ -729,27 +787,33 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
                               {seasonNums.length} Sezon · {grp.totalEpisodes} Bölüm
                             </span>
                           </div>
-                          <p className="text-xs text-slate-400 truncate">
-                            {[grp.broadcaster || grp.platform || "Dizi Arşivi", "Yerli / Platform"].join(" · ")}
-                          </p>
-                          {seasonNums.length > 1 && (
-                            <div className="flex flex-wrap items-center gap-1">
-                              {seasonNums.map((sNum) => (
-                                <button
-                                  key={sNum}
-                                  type="button"
-                                  onClick={() => setSelectedSeasons((prev) => ({ ...prev, [grp.key]: sNum }))}
-                                  className={`px-2 py-0.5 rounded-md text-[11px] font-mono transition-colors whitespace-nowrap shrink-0 ${
-                                    activeSeason === sNum
-                                      ? "bg-indigo-500 text-white font-bold"
-                                      : "bg-slate-900/80 text-slate-400 hover:text-white border border-white/10"
-                                  }`}
-                                >
-                                  {sNum}. Sezon
-                                </button>
-                              ))}
-                            </div>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                            <span className="truncate">{grp.broadcaster || grp.platform || "Dizi Arşivi"}</span>
+                            {(() => {
+                              const badge = getVodAudioBadgeMeta(grp.audioLang);
+                              return (
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border ${badge.cls}`}>
+                                  {badge.label}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {seasonNums.map((sNum) => (
+                              <button
+                                key={sNum}
+                                type="button"
+                                onClick={() => setSelectedSeasons((prev) => ({ ...prev, [grp.key]: sNum }))}
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-mono transition-colors whitespace-nowrap shrink-0 ${
+                                  activeSeason === sNum
+                                    ? "bg-indigo-500 text-white font-bold"
+                                    : "bg-slate-900/80 text-slate-400 hover:text-white border border-white/10"
+                                }`}
+                              >
+                                {sNum}. Sezon
+                              </button>
+                            ))}
+                          </div>
                           <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-1">
                             {seasonEpisodes.map((ep, idx) => (
                               <button
@@ -816,18 +880,19 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
                         <h4 className="text-xs font-bold text-white line-clamp-1" title={s.title}>
                           {s.title}
                         </h4>
-                        <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">
-                          {[
-                            s.platform_brand || s.category || "Sinema",
-                            s.audio_lang === "dublaj"
-                              ? "Türkçe Dublaj"
-                              : s.audio_lang === "altyazili"
-                              ? "Altyazılı"
-                              : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </p>
+                        <div className="flex items-center justify-between gap-1 mt-1">
+                          <span className="text-[11px] text-slate-400 line-clamp-1">
+                            {s.platform_brand || s.category || "Sinema"}
+                          </span>
+                          {(() => {
+                            const badge = getVodAudioBadgeMeta(s.audio_lang);
+                            return (
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 ${badge.cls}`}>
+                                {badge.label}
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </div>
                       <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[10px] font-mono text-slate-500">
                         <span className="truncate max-w-[90px]">{s.source || "VOD"}</span>
@@ -843,7 +908,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
       ) : viewMode === "grid" ? (
         /* Modern Netflix/Apple TV Style Poster Grid */
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-          {streams.map((s) => {
+          {dedupedGridItems.map((s) => {
             const isQuarantined = s.status === "quarantined";
 
             return (

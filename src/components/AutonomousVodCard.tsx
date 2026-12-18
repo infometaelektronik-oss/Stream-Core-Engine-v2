@@ -15,6 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api-client";
+import { isClientRateLimited } from "../lib/client-cache-queue";
 
 interface AutonomousStatusResponse {
   ok: boolean;
@@ -102,8 +103,9 @@ export function AutonomousVodCard({
     void fetchStatus(false);
     const id = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (isClientRateLimited()) return;
       void fetchStatus(true);
-    }, 15000);
+    }, 45000);
     return () => clearInterval(id);
   }, [fetchStatus]);
 

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import {
   Activity,
   Boxes,
@@ -47,32 +47,34 @@ import {
   Terminal,
 } from "lucide-react";
 import { api, type OverviewResponse, type ResourcesResponse, type StreamItem } from "../lib/api-client";
+import { isClientRateLimited } from "../lib/client-cache-queue";
 import { PoolStatusDonut, SparklineSvg, TelemetryAreaChart } from "./OverviewCharts";
 import { useFirebase } from "./FirebaseProvider";
 import type { UserPlaylistPresetDoc } from "../lib/firebase";
+import { lazyWithRetry } from "../lib/lazy-with-retry";
+import { CrawlJobsModal } from "./CrawlJobsModal";
 
-const HlsPlayerModal = lazy(() => import("./HlsPlayerModal").then((m) => ({ default: m.HlsPlayerModal })));
-const VodTab = lazy(() => import("./VodTab").then((m) => ({ default: m.VodTab })));
-const NewsTab = lazy(() => import("./NewsTab").then((m) => ({ default: m.NewsTab })));
-const ForeignSeriesTab = lazy(() => import("./ForeignSeriesTab").then((m) => ({ default: m.ForeignSeriesTab })));
-const TvProgramsTab = lazy(() => import("./TvProgramsTab").then((m) => ({ default: m.TvProgramsTab })));
-const TurkishCinemaTab = lazy(() => import("./TurkishCinemaTab").then((m) => ({ default: m.TurkishCinemaTab })));
-const M3uExportModal = lazy(() => import("./M3uExportModal").then((m) => ({ default: m.M3uExportModal })));
-const TriAgentModal = lazy(() => import("./TriAgentModal").then((m) => ({ default: m.TriAgentModal })));
-const GithubSyncModal = lazy(() => import("./GithubSyncModal").then((m) => ({ default: m.GithubSyncModal })));
-const CoreEngineModal = lazy(() => import("./CoreEngineModal").then((m) => ({ default: m.CoreEngineModal })));
-const CrawlJobsModal = lazy(() => import("./CrawlJobsModal").then((m) => ({ default: m.CrawlJobsModal })));
-const AiProcessesTab = lazy(() => import("./AiProcessesTab").then((m) => ({ default: m.AiProcessesTab })));
-const ConsortiumReportDrawer = lazy(() =>
+const HlsPlayerModal = lazyWithRetry(() => import("./HlsPlayerModal").then((m) => ({ default: m.HlsPlayerModal })));
+const VodTab = lazyWithRetry(() => import("./VodTab").then((m) => ({ default: m.VodTab })));
+const NewsTab = lazyWithRetry(() => import("./NewsTab").then((m) => ({ default: m.NewsTab })));
+const ForeignSeriesTab = lazyWithRetry(() => import("./ForeignSeriesTab").then((m) => ({ default: m.ForeignSeriesTab })));
+const TvProgramsTab = lazyWithRetry(() => import("./TvProgramsTab").then((m) => ({ default: m.TvProgramsTab })));
+const TurkishCinemaTab = lazyWithRetry(() => import("./TurkishCinemaTab").then((m) => ({ default: m.TurkishCinemaTab })));
+const M3uExportModal = lazyWithRetry(() => import("./M3uExportModal").then((m) => ({ default: m.M3uExportModal })));
+const TriAgentModal = lazyWithRetry(() => import("./TriAgentModal").then((m) => ({ default: m.TriAgentModal })));
+const GithubSyncModal = lazyWithRetry(() => import("./GithubSyncModal").then((m) => ({ default: m.GithubSyncModal })));
+const CoreEngineModal = lazyWithRetry(() => import("./CoreEngineModal").then((m) => ({ default: m.CoreEngineModal })));
+const AiProcessesTab = lazyWithRetry(() => import("./AiProcessesTab").then((m) => ({ default: m.AiProcessesTab })));
+const ConsortiumReportDrawer = lazyWithRetry(() =>
   import("./ConsortiumReportDrawer").then((m) => ({ default: m.ConsortiumReportDrawer }))
 );
-const FirebaseCloudCard = lazy(() =>
+const FirebaseCloudCard = lazyWithRetry(() =>
   import("./FirebaseCloudCard").then((m) => ({ default: m.FirebaseCloudCard }))
 );
-const AutonomousVodCard = lazy(() =>
+const AutonomousVodCard = lazyWithRetry(() =>
   import("./AutonomousVodCard").then((m) => ({ default: m.AutonomousVodCard }))
 );
-const TvBroEnginePanel = lazy(() =>
+const TvBroEnginePanel = lazyWithRetry(() =>
   import("./TvBroEnginePanel").then((m) => ({ default: m.TvBroEnginePanel }))
 );
 
@@ -225,9 +227,6 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
       setOverview(o);
       setResources(r);
       if (ai) setAiStatus(ai);
-      if (!forceRefresh) {
-        api.prefetchConsoleTabs();
-      }
     } catch (err: any) {
       showToast(err.message, "err");
     } finally {
@@ -254,8 +253,10 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
   useEffect(() => {
     loadData();
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (isClientRateLimited()) return;
       api.getOverview(true).then(setOverview).catch(() => {});
-    }, 15000);
+    }, 45000);
     return () => clearInterval(interval);
   }, []);
 
@@ -326,7 +327,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
           className="flex items-center gap-3 px-2 py-1.5 cursor-pointer group"
         >
           <img
-            src="/assets/aistudio/Neon_Core_Stream_Engine_Logosu1.fotograf_logo_c7f9b2b2.png"
+            src="/assets/logo-sm.webp"
             alt="Core Stream Engine Logo"
             referrerPolicy="no-referrer"
             className="h-11 w-11 rounded-xl object-cover border border-blue-400/40 shadow-lg shadow-blue-950/70 shrink-0"
@@ -417,6 +418,17 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
             <span>M3U Al</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            onNavigate("/");
+            onSelectTab?.();
+          }}
+          className="w-full rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white px-3 py-1.5 text-[11px] font-medium transition-colors text-center"
+        >
+          ← Giriş Ana Sayfası
+        </button>
       </div>
     </div>
   );
@@ -1043,7 +1055,7 @@ function OverviewTab({
     return () => {
       active = false;
     };
-  }, [overview?.lastChecked]);
+  }, []);
 
   if (!overview) {
     return (
@@ -1340,7 +1352,7 @@ function OverviewTab({
               onClick={() => onOpenTab("turkish_cinema")}
               className="p-3 rounded-xl bg-black/50 backdrop-blur-md border border-white/10 hover:border-amber-400/35 text-left transition-colors"
             >
-              <div className="text-[10px] font-mono text-amber-300">Yeşilçam (1950–1989)</div>
+              <div className="text-[10px] font-mono text-amber-300">Yeşilçam (1950–1990)</div>
               <div className="text-lg font-black text-amber-200 font-mono tabular-nums mt-1">
                 {Number(streamStats.vodYesilcam || 0).toLocaleString("tr-TR")}
               </div>
@@ -1351,7 +1363,7 @@ function OverviewTab({
               onClick={() => onOpenTab("turkish_cinema")}
               className="p-3 rounded-xl bg-black/50 backdrop-blur-md border border-white/10 hover:border-indigo-400/35 text-left transition-colors"
             >
-              <div className="text-[10px] font-mono text-indigo-300">Güncel Türk Sinema (1990+)</div>
+              <div className="text-[10px] font-mono text-indigo-300">Güncel Türk Sinema (1991–2026)</div>
               <div className="text-lg font-black text-indigo-200 font-mono tabular-nums mt-1">
                 {Number(streamStats.vodTurkSinema || 0).toLocaleString("tr-TR")}
               </div>

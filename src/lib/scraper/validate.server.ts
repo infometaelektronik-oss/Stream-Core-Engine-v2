@@ -1,8 +1,22 @@
 import { smartFetch } from "./fetch.server";
 import { getSmartStreamHeaders } from "./smart-referrer";
-import { isManifestOrPayloadShort, isLiveBroadcast, computeSpgXSpHeader } from "./regex.server";
+import {
+  isManifestOrPayloadShort,
+  isLiveBroadcast,
+  computeSpgXSpHeader,
+  isVerticalDimensions,
+  isVerticalVideoUrl,
+  parseHlsAudioLanguages,
+} from "./regex.server";
 
-export type Variant = { resolution: string; height: number; bandwidth: number; url: string | null };
+export type Variant = {
+  resolution: string;
+  height: number;
+  width?: number;
+  isVertical?: boolean;
+  bandwidth: number;
+  url: string | null;
+};
 
 export type SubtitleTrack = {
   groupId: string;
@@ -29,6 +43,8 @@ export type ValidationResult = {
   hasSeparateAudio?: boolean;
   isAudioOnly: boolean;
   isShortClip: boolean;
+  isVertical?: boolean;
+  audioTrackLang?: "dublaj" | "altyazili" | null;
   durationSec: number | null;
   geoBlocked: boolean;
   geoCountry: string | null;
@@ -165,11 +181,14 @@ export function parseVariants(manifest: string, base: string): Variant[] {
     const bw = attrs.match(/(?:AVERAGE-)?BANDWIDTH=(\d+)/i);
     const width = res ? parseInt(res[1], 10) : 0;
     const rawHeight = res ? parseInt(res[2], 10) : 0;
+    const isVertical = isVerticalDimensions(width, rawHeight);
     let height = rawHeight;
-    if (width >= 3800 && height < 2160) height = 2160;
-    else if (width >= 2500 && height < 1440) height = 1440;
-    else if (width >= 1900 && height < 1080) height = 1080;
-    else if (width >= 1260 && height < 720) height = 720;
+    if (!isVertical) {
+      if (width >= 3800 && height < 2160) height = 2160;
+      else if (width >= 2500 && height < 1440) height = 1440;
+      else if (width >= 1900 && height < 1080) height = 1080;
+      else if (width >= 1260 && height < 720) height = 720;
+    }
     let url: string | null = null;
     try {
       url = new URL(m[2].trim(), base).toString();
@@ -183,6 +202,8 @@ export function parseVariants(manifest: string, base: string): Variant[] {
     out.push({
       resolution: height ? label(height) : "auto",
       height,
+      width: width || undefined,
+      isVertical: isVertical || (url ? isVerticalVideoUrl(url) : false),
       bandwidth: bw ? Math.round(parseInt(bw[1], 10) / 1000) : 0,
       url,
     });
@@ -457,10 +478,27 @@ function finalizeQualityClassification(r: ValidationResult, url: string) {
 
 function applyManifestMetadata(r: ValidationResult, manifestText: string, url: string) {
   r.isVideo = true;
-  r.variants = parseVariants(manifestText, url);
+  const parsedVariants = parseVariants(manifestText, url);
+  const horizontalVariants = parsedVariants.filter((v) => !v.isVertical);
+  const hasExplicitVerticalOnly =
+    parsedVariants.length > 0 && horizontalVariants.length === 0;
+  r.variants = horizontalVariants.length > 0 ? horizontalVariants : parsedVariants;
   r.subtitles = parseSubtitles(manifestText, url);
-  r.isMasterPlaylist = r.variants.length > 0;
+  r.isMasterPlaylist = parsedVariants.length > 0;
   r.hasSeparateAudio = hlsAudioIsSeparate(manifestText);
+
+  const audioMeta = parseHlsAudioLanguages(manifestText);
+  if (audioMeta.hasTurkishAudio) {
+    r.audioTrackLang = "dublaj";
+  } else if (audioMeta.hasTurkishSubtitles || r.subtitles.some((s) => /^(tr|tur)$/i.test(s.language) || /türkçe|turkce|turkish/i.test(s.name))) {
+    r.audioTrackLang = "altyazili";
+  }
+
+  if (hasExplicitVerticalOnly || isVerticalVideoUrl(url)) {
+    r.isVertical = true;
+    r.isShortClip = true;
+    r.errorReason = "Dikey video (width < height) reddedildi";
+  }
 
   const hasEndlist = manifestText.includes("#EXT-X-ENDLIST");
   const isVodManifest = manifestText.includes("#EXT-X-PLAYLIST-TYPE:VOD");
@@ -574,6 +612,8 @@ export async function validateStream(
     isMasterPlaylist: false,
     isAudioOnly: false,
     isShortClip: false,
+    isVertical: false,
+    audioTrackLang: null,
     durationSec: null,
     geoBlocked: false,
     geoCountry: null,
@@ -588,6 +628,13 @@ export async function validateStream(
       ...(extraHeaders || {}),
     },
   };
+
+  if (isVerticalVideoUrl(url)) {
+    r.isVertical = true;
+    r.isShortClip = true;
+    r.errorReason = "Dikey video (width < height) reddedildi";
+    return r;
+  }
 
   const isLikelyManifest =
     /\.m3u8(\?|$)/i.test(url) ||
@@ -791,6 +838,12 @@ export async function validateStream(
     return r;
   }
 
-  r.ok = r.status >= 200 && r.status < 400 && (r.segmentVerified || r.isAudioOnly);
+  if (r.isVertical) {
+    r.ok = false;
+    r.errorReason = r.errorReason || "Dikey video (width < height) reddedildi";
+    return r;
+  }
+
+  r.ok = r.status >= 200 && r.status < 400 && (r.segmentVerified || r.isAudioOnly) && !r.isVertical;
   return r;
 }

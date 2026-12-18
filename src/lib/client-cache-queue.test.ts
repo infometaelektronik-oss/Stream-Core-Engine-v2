@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ClientCache, ClientRequestQueue, executeJsonFetch } from "./client-cache-queue";
+import {
+  ClientCache,
+  ClientRequestQueue,
+  executeJsonFetch,
+  isClientRateLimited,
+  resetClientRateLimitCooldown,
+} from "./client-cache-queue";
 
 test("ClientCache stores, evicts LRU entries, and tracks TTL/SWR freshness", () => {
   const cache = new ClientCache(10);
@@ -160,6 +166,31 @@ test("executeJsonFetch retries transient HTML 200 fallback and surfaces explicit
     );
     assert.equal(errCalls, 1);
   } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("executeJsonFetch stops retrying on 429 Rate exceeded and trips client cooldown", async () => {
+  const origFetch = globalThis.fetch;
+  resetClientRateLimitCooldown();
+  try {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response("Rate exceeded", {
+        status: 429,
+        headers: { "content-type": "text/plain" },
+      });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () => executeJsonFetch("/api/console/overview", 5000, "Genel durum verisi alınamadı", 3, 10),
+      /Rate exceeded/
+    );
+    assert.equal(calls, 1);
+    assert.equal(isClientRateLimited(), true);
+  } finally {
+    resetClientRateLimitCooldown();
     globalThis.fetch = origFetch;
   }
 });

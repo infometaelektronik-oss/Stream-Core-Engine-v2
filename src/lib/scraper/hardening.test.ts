@@ -26,7 +26,7 @@ import {
 import { parseRetryAfterSeconds } from "./user-agents";
 import { isSelfReferencingProxy, invalidateProxyCache, loadProxies, reportProxy } from "./proxy.server";
 import { telemetry } from "./fetch.server";
-import { extractFirstMediaSegment, tierFromBitrateKbps, hlsAudioIsSeparate, inspectBinaryMediaBytes } from "./validate.server";
+import { extractFirstMediaSegment, tierFromBitrateKbps, hlsAudioIsSeparate, inspectBinaryMediaBytes, parseVariants } from "./validate.server";
 import { normalizeVodQualityFields } from "./vod-quality.server";
 import {
   unpackJs,
@@ -36,6 +36,10 @@ import {
   computeSpgXSpHeader,
   titleScore,
   deepExtract,
+  isVerticalDimensions,
+  isVerticalVideoUrl,
+  isKanalDHomepageOrShortUrl,
+  parseHlsAudioLanguages,
 } from "./regex.server";
 import { decryptPasteSh } from "./forum-crawler.server";
 import { reconcileMovieCrawlQueue } from "./turkish-media-crawler.server";
@@ -725,3 +729,39 @@ test("VyseTV media validation: hlsAudioIsSeparate, binary magic-bytes, and movie
     db.prepare(`DELETE FROM crawl_jobs WHERE id IN (?, ?)`).run(idOembed, idMovieDone);
   }
 });
+
+test("Vertical video rejection, Kanal D homepage ban, and HLS audio language detection", () => {
+  assert.equal(isVerticalDimensions(608, 1080), true);
+  assert.equal(isVerticalDimensions(720, 1280), true);
+  assert.equal(isVerticalDimensions(1920, 1080), false);
+  assert.equal(isVerticalVideoUrl("https://cdn.example.com/vod/clip_720x1280.mp4"), true);
+  assert.equal(isVerticalVideoUrl("https://cdn.example.com/shorts/promo.m3u8"), true);
+  assert.equal(isVerticalVideoUrl("https://cdn.example.com/vod/movie_1920x1080.mp4"), false);
+
+  assert.equal(isKanalDHomepageOrShortUrl("https://www.kanald.com.tr/", "Kanal D"), true);
+  assert.equal(isKanalDHomepageOrShortUrl("https://www.kanald.com.tr/anasayfa", "Kanal D - Anasayfa"), true);
+  assert.equal(isKanalDHomepageOrShortUrl("https://www.kanald.com.tr/uzak-sehir/bolumler/uzak-sehir-10-bolum", "Uzak Şehir 10. Bölüm"), false);
+
+  const masterWithVertical = [
+    "#EXTM3U",
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="tur",NAME="Türkçe Dublaj",URI="tr/aud.m3u8"',
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",LANGUAGE="tur",NAME="Türkçe Altyazı",URI="tr/sub.m3u8"',
+    "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=608x1080",
+    "608x1080.m3u8",
+    "#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080",
+    "1920x1080.m3u8",
+  ].join("\n");
+
+  const variants = parseVariants(masterWithVertical, "https://cdn.example.com/master.m3u8");
+  assert.equal(variants.length, 2);
+  const vert = variants.find((v) => v.width === 608);
+  const horiz = variants.find((v) => v.width === 1920);
+  assert.equal(vert?.isVertical, true);
+  assert.equal(horiz?.isVertical, false);
+
+  const audioInfo = parseHlsAudioLanguages(masterWithVertical);
+  assert.equal(audioInfo.hasTurkishAudio, true);
+  assert.equal(audioInfo.hasTurkishSubtitles, true);
+  assert.ok(audioInfo.audioLanguages.includes("tur"));
+});
+

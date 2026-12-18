@@ -22,13 +22,17 @@ import {
   detectTvProgramCategory,
   isTvOrComedyProgram,
   isNewsStreamOrProgram,
+  isTurkishCinemaMovie,
+  isYesilcamMovie,
   deriveTitleFromSlugUrl,
+  stripBroadcasterAndShowNoise,
   computeIptvTaxonomy,
   type VodAudioLang,
   type MediaKind,
   type OriginScope,
 } from "./turkish-cinema-classifier";
 import { isBlockedMediaDomainOrUrl, isArchiveOrPlaceholderSource } from "./url-blocklist";
+import { isKanalDHomepageOrShortUrl, isVerticalVideoUrl, isShortOrTrailer } from "./scraper/regex.server";
 
 export interface StreamRow {
   id: string;
@@ -2372,11 +2376,986 @@ function seedIfEmpty(db: DatabaseSync) {
   } catch (err) {
     console.error("[DB] Error running title_cleanup_v2:", err);
   }
+
+  // One-time catalog integrity hardening v3:
+  // 1) Quarantine all vertical/portrait videos, Kanal D homepage scrapes, promo shorts (tntkisa/manset)
+  // 2) Clean Show TV clickbait question titles + InFilmizle multi-episode paths + false-positive platform brands + audio_lang
+  // 3) Clean junk queued crawl_jobs (oyuncular/galeri/kanald root/shorts)
+  try {
+    const v3Done = db.prepare("SELECT value FROM engine_settings WHERE key = 'catalog_integrity_cleanup_v3'").get();
+    if (!v3Done) {
+      const nowV3 = new Date().toISOString();
+      withTransaction(db, () => {
+        const qCandidates = db.prepare(`
+          SELECT id, title, type, stream_url, source_website, resolution
+          FROM autonomous_streams
+          WHERE status != 'quarantined'
+            AND type IN ('movie', 'series', 'program', 'news')
+        `).all() as Array<{
+          id: string;
+          title: string;
+          type: string;
+          stream_url: string;
+          source_website?: string | null;
+          resolution?: string | null;
+        }>;
+
+        const quarantineStmt = db.prepare(`
+          UPDATE autonomous_streams
+          SET status = 'quarantined',
+              quarantine_reason = ?,
+              is_active = 0,
+              updated_at = ?
+          WHERE id = ?
+        `);
+
+        for (const r of qCandidates) {
+          const isVerticalRes = Boolean(
+            r.resolution &&
+              /^(608x1080|720x1280|406x720|576x1024|480x854|360x640|540x960|1080x1920)$/i.test(r.resolution.trim())
+          );
+          const isVerticalOrKd =
+            isVerticalRes ||
+            isVerticalVideoUrl(r.stream_url) ||
+            isKanalDHomepageOrShortUrl(r.source_website || r.stream_url, r.title) ||
+            isKanalDHomepageOrShortUrl(r.stream_url, r.title) ||
+            (r.type !== "news" && isShortOrTrailer(r.title, r.stream_url));
+
+          if (isVerticalOrKd) {
+            quarantineStmt.run(
+              isVerticalRes || isVerticalVideoUrl(r.stream_url)
+                ? "Dikey video / Shorts kesiti yasak kuralı gereği karantinaya alındı"
+                : "Kanal D anasayfa / kısa tanıtım kesiti yasaklandı",
+              nowV3,
+              r.id
+            );
+          }
+        }
+
+        const activeRows = db.prepare(`
+          SELECT id, title, type, category, stream_url, source, source_website, variants, geo_country, audio_lang, platform_brand, season_number, episode_number
+          FROM autonomous_streams
+          WHERE status != 'quarantined'
+        `).all() as Array<{
+          id: string;
+          title: string;
+          type: string;
+          category?: string | null;
+          stream_url: string;
+          source?: string | null;
+          source_website?: string | null;
+          variants?: string | null;
+          geo_country?: string | null;
+          audio_lang?: string | null;
+          platform_brand?: string | null;
+          season_number?: number | null;
+          episode_number?: number | null;
+        }>;
+
+        const upCleanVod = db.prepare(`
+          UPDATE autonomous_streams
+          SET title = ?,
+              normalized_title = ?,
+              failover_group = ?,
+              season_number = ?,
+              episode_number = ?,
+              audio_lang = ?,
+              platform_brand = ?,
+              origin_scope = ?,
+              media_kind = ?,
+              iptv_group = ?,
+              updated_at = ?
+          WHERE id = ?
+        `);
+
+        const upNonVodBrand = db.prepare(`
+          UPDATE autonomous_streams
+          SET platform_brand = ?,
+              updated_at = ?
+          WHERE id = ?
+        `);
+
+        for (const r of activeRows) {
+          if (r.type === "movie" || r.type === "series" || r.type === "program") {
+            const cleanedTitle = deriveTitleFromSlugUrl(r.source_website || r.stream_url, r.title);
+            const finalTitle =
+              cleanedTitle && cleanedTitle !== "Bilinmeyen" && !/^https?:\/\//i.test(cleanedTitle)
+                ? cleanedTitle
+                : r.title;
+            const meta = extractVodMetadata(
+              finalTitle,
+              r.stream_url,
+              r.category,
+              r.source,
+              r.source_website,
+              r.variants,
+              r.type,
+              r.geo_country
+            );
+            const finalAudio =
+              r.audio_lang === "dublaj" || r.audio_lang === "altyazili"
+                ? r.audio_lang
+                : meta.audioLang;
+            const finalSeason = meta.seasonNumber ?? r.season_number ?? null;
+            const finalEp = meta.episodeNumber ?? r.episode_number ?? null;
+            const normTitle = finalTitle.toLowerCase().replace(/[^a-z0-9çğıöşü]+/g, " ").trim();
+            const fGroup = normalizeFailoverGroup(finalTitle, r.type);
+
+            upCleanVod.run(
+              finalTitle,
+              normTitle,
+              fGroup,
+              finalSeason,
+              finalEp,
+              finalAudio,
+              meta.platformBrand,
+              meta.originScope,
+              meta.mediaKind,
+              meta.iptvGroup,
+              nowV3,
+              r.id
+            );
+          } else {
+            const fixedBrand = detectPlatformBrand(r.title, r.stream_url, r.source, r.source_website, r.category);
+            if (fixedBrand !== (r.platform_brand || null)) {
+              upNonVodBrand.run(fixedBrand, nowV3, r.id);
+            }
+          }
+        }
+
+        db.prepare(`
+          UPDATE crawl_jobs
+          SET status = 'skipped',
+              error = 'Gereksiz oyuncu/galeri/anasayfa/shorts işi temizlendi',
+              locked_at = NULL,
+              finished_at = ?
+          WHERE status IN ('queued', 'running')
+            AND (
+              lower(url) LIKE '%/oyuncular%'
+              OR lower(url) LIKE '%/galeri%'
+              OR lower(url) LIKE '%/foto-galeri%'
+              OR lower(url) LIKE '%/biyografi%'
+              OR lower(url) LIKE '%/shorts%'
+              OR lower(url) LIKE '%tntkisa%'
+              OR lower(url) LIKE '%manset%'
+              OR lower(rtrim(url, '/')) IN ('https://www.kanald.com.tr', 'http://www.kanald.com.tr', 'https://kanald.com.tr', 'https://www.kanald.com.tr/anasayfa')
+            )
+        `).run(nowV3);
+      });
+
+      db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('catalog_integrity_cleanup_v3', '1', ?)").run(
+        nowV3
+      );
+      console.log("[DB] Completed catalog_integrity_cleanup_v3 (vertical/KanalD ban, title/episode normalization, queue cleanup).");
+    }
+  } catch (err) {
+    console.error("[DB] Error running catalog_integrity_cleanup_v3:", err);
+  }
+
+  // Incremental catalog metadata polish v7: clean ?yorum= duplicates, live_tv/news/radio platform_brand false positives & Netflix/Disney+ originals
+  try {
+    const v4Done = db.prepare("SELECT value FROM engine_settings WHERE key = 'catalog_integrity_cleanup_v7'").get();
+    if (!v4Done) {
+      const nowV4 = new Date().toISOString();
+      withTransaction(db, () => {
+        const kdEmbedJunk = db.prepare(`
+          SELECT id, title, stream_url, source_website
+          FROM autonomous_streams
+          WHERE status != 'quarantined'
+            AND type IN ('movie', 'series', 'program')
+            AND (
+              lower(coalesce(source_website, '')) LIKE '%kanald.com.tr/embed/%'
+              OR title GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*'
+            )
+        `).all() as Array<{ id: string; title: string; stream_url: string; source_website?: string | null }>;
+        const qJunkStmt = db.prepare(`
+          UPDATE autonomous_streams
+          SET status = 'quarantined',
+              quarantine_reason = 'Kanal D embed / tanımsız hex ID kaydı yasaklandı',
+              is_active = 0,
+              updated_at = ?
+          WHERE id = ?
+        `);
+        for (const j of kdEmbedJunk) {
+          if (/^[a-f0-9]{12,}$/i.test(j.title.trim()) || isKanalDHomepageOrShortUrl(j.source_website || j.stream_url, j.title)) {
+            qJunkStmt.run(nowV4, j.id);
+          }
+        }
+        // Ban fake aggregator listings mistakenly tagged as movie (e.g. freetv.fun/latest-streams)
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET status = 'quarantined',
+              quarantine_reason = 'Sahte/toplayıcı liste başlığı yasaklandı',
+              is_active = 0,
+              updated_at = ?
+          WHERE status != 'quarantined'
+            AND type IN ('movie', 'series', 'program')
+            AND (
+              lower(title) LIKE '%just added tv%'
+              OR lower(title) LIKE '%new tv channels%'
+              OR lower(coalesce(source_website, '')) LIKE '%freetv.fun/latest-streams%'
+              OR lower(coalesce(source_website, '')) LIKE '%?yorum=%'
+            )
+        `).run(nowV4);
+        // Restore /film/ items whose movie title happened to include '-bolum' (e.g. Bir Mil: İkinci Bölüm)
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET type = 'movie',
+              updated_at = ?
+          WHERE status != 'quarantined'
+            AND type = 'series'
+            AND lower(coalesce(source_website, '')) LIKE '%/film/%'
+            AND lower(coalesce(source_website, '')) NOT LIKE '%/dizi/%'
+        `).run(nowV4);
+        // Requeue platform / altyazili / filmakinesi VOD crawl_jobs prematurely marked 'done' by Live TV worker
+        db.prepare(`
+          UPDATE crawl_jobs
+          SET status = 'queued',
+              attempts = 0,
+              locked_at = NULL,
+              finished_at = NULL,
+              error = NULL
+          WHERE status = 'done'
+            AND (
+              coalesce(referer, '') LIKE '%/platform/%'
+              OR lower(url) LIKE '%filmakinesi.biz/film/%'
+              OR lower(url) LIKE '%filmakinesi.biz/dizi/%'
+              OR lower(url) LIKE '%turkce-altyazili%'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM autonomous_streams s
+              WHERE s.source_website = crawl_jobs.url
+                AND s.status != 'quarantined'
+            )
+        `).run();
+
+        const rows = db.prepare(`
+          SELECT id, title, type, category, stream_url, source, source_website, variants, geo_country, audio_lang, platform_brand, season_number, episode_number
+          FROM autonomous_streams
+          WHERE status != 'quarantined'
+        `).all() as Array<{
+          id: string;
+          title: string;
+          type: string;
+          category?: string | null;
+          stream_url: string;
+          source?: string | null;
+          source_website?: string | null;
+          variants?: string | null;
+          geo_country?: string | null;
+          audio_lang?: string | null;
+          platform_brand?: string | null;
+          season_number?: number | null;
+          episode_number?: number | null;
+        }>;
+
+        const upVod = db.prepare(`
+          UPDATE autonomous_streams
+          SET title = ?,
+              normalized_title = ?,
+              failover_group = ?,
+              season_number = ?,
+              episode_number = ?,
+              platform_brand = ?,
+              origin_scope = ?,
+              media_kind = ?,
+              iptv_group = ?,
+              updated_at = ?
+          WHERE id = ?
+        `);
+        const upBrand = db.prepare(`UPDATE autonomous_streams SET platform_brand = ?, updated_at = ? WHERE id = ?`);
+
+        for (const r of rows) {
+          if (r.type === "movie" || r.type === "series" || r.type === "program") {
+            const cleanedTitle = deriveTitleFromSlugUrl(r.source_website || r.stream_url, r.title);
+            const finalTitle =
+              cleanedTitle && cleanedTitle !== "Bilinmeyen" && !/^https?:\/\//i.test(cleanedTitle)
+                ? cleanedTitle
+                : r.title;
+            const meta = extractVodMetadata(
+              finalTitle,
+              r.stream_url,
+              r.category,
+              r.source,
+              r.source_website,
+              r.variants,
+              r.type,
+              r.geo_country
+            );
+            const finalSeason = meta.seasonNumber ?? r.season_number ?? null;
+            const finalEp = meta.episodeNumber ?? r.episode_number ?? null;
+            const normTitle = finalTitle.toLowerCase().replace(/[^a-z0-9çğıöşü]+/g, " ").trim();
+            const fGroup = normalizeFailoverGroup(finalTitle, r.type);
+            upVod.run(
+              finalTitle,
+              normTitle,
+              fGroup,
+              finalSeason,
+              finalEp,
+              meta.platformBrand,
+              meta.originScope,
+              meta.mediaKind,
+              meta.iptvGroup,
+              nowV4,
+              r.id
+            );
+          } else {
+            const fixedBrand = detectPlatformBrand(r.title, r.stream_url, r.source, r.source_website, r.category, r.type);
+            if (fixedBrand !== (r.platform_brand || null)) {
+              upBrand.run(fixedBrand, nowV4, r.id);
+            }
+          }
+        }
+      });
+      db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('catalog_integrity_cleanup_v7', '1', ?)").run(
+        nowV4
+      );
+      console.log("[DB] Completed catalog_integrity_cleanup_v7.");
+    }
+  } catch (err) {
+    console.error("[DB] Error running catalog_integrity_cleanup_v7:", err);
+  }
+
+  // Incremental catalog integrity v8:
+  // 1) Strip "Engelsiz", "Program İzle – ", "Yeni Bölüm İzle", TV8 dates/IDs from DB titles
+  // 2) Unify Jasmine (HBO Max) as a single series (S1E1..S1E6), fix Bir Mil / Recep İvedik 8 as movies
+  // 3) Reclassify Apartmanlar Yarışıyor / Lezzet Düşkünleri / Temizlik Benim İşim / Eser Yenenler / Var Mısın Yok Musun as 'program'
+  // 4) Deduplicate identical active stream_url rows + identical episode/movie copies
+  // 5) Assign clean sequential season=1, episode=1..N on TV programs lacking valid numbers (e.g. Var Mısın Yok Musun, Eser Yenenler Show, Apartmanlar Yarışıyor, Lezzet Düşkünleri)
+  // 6) Clear unrelated Wikimedia thumbs on series/program so IMDb/TVmaze resolves authentic show posters
+  // 7) Fix Siccin / Turkish cinema category & audio_lang tagging
+  try {
+    const v8Done = db.prepare("SELECT value FROM engine_settings WHERE key = 'catalog_integrity_cleanup_v8'").get();
+    if (!v8Done) {
+      const nowV8 = new Date().toISOString();
+      withTransaction(db, () => {
+        // Re-tag Jasmine (2025) HBO Max Dizisi rows to type='series', platform_brand='Max / HBO'
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET type = 'series',
+              category = 'Yabancı Dizi',
+              platform_brand = 'Max / HBO',
+              origin_scope = 'yabanci',
+              media_kind = 'series',
+              iptv_group = 'Yabancı Platform · Max / HBO',
+              audio_lang = 'altyazili',
+              season_number = COALESCE(season_number, 1),
+              episode_number = COALESCE(episode_number, 1),
+              updated_at = ?
+          WHERE status != 'quarantined'
+            AND lower(title) LIKE '%jasmine%hbo max%'
+        `).run(nowV8);
+
+        // Fix Recep İvedik 8 & Bir Mil marked as series
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET type = 'movie',
+              category = 'Türk Sineması',
+              audio_lang = 'yerli',
+              origin_scope = 'yerli',
+              media_kind = 'movie',
+              iptv_group = 'Güncel Türk Sineması',
+              updated_at = ?
+          WHERE status != 'quarantined'
+            AND (lower(title) LIKE '%recep ivedik 8%' OR lower(title) LIKE '%recep i̇vedik 8%' OR lower(title) LIKE '%bir mil: i̇kinci%' OR lower(title) LIKE '%bir mil: ikinci%')
+        `).run(nowV8);
+
+        // Fix TV8 / ATV / Show TV programs mistakenly stored as series
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET type = 'program',
+              media_kind = 'program',
+              updated_at = ?
+          WHERE status != 'quarantined'
+            AND type = 'series'
+            AND (
+              lower(title) LIKE '%apartmanlar%'
+              OR lower(title) LIKE '%lezzet d%'
+              OR lower(title) LIKE '%temizlik benim%'
+              OR lower(title) LIKE '%eser yenenler%'
+              OR lower(title) LIKE '%var m%'
+              OR lower(title) LIKE '%masterchef%'
+              OR lower(title) LIKE '%survivor%'
+              OR lower(title) LIKE '%güldür güldür%'
+              OR lower(title) LIKE '%guldur guldur%'
+              OR lower(title) LIKE '%çok güzel hareketler%'
+              OR lower(title) LIKE '%program izle%'
+              OR lower(title) LIKE '%programı izle%'
+            )
+        `).run(nowV8);
+
+        // Clear false Wikipedia thumbnails on series/programs so poster resolver fetches authentic show artwork
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET poster_image_url = NULL,
+              updated_at = ?
+          WHERE status != 'quarantined'
+            AND type IN ('series', 'program')
+            AND lower(coalesce(poster_image_url, '')) LIKE '%upload.wikimedia.org%'
+        `).run(nowV8);
+
+        // Normalize all active movie / series / program metadata
+        const allVod = db.prepare(`
+          SELECT id, title, type, category, stream_url, source, source_website, variants,
+                 geo_country, audio_lang, platform_brand, broadcaster, release_year,
+                 season_number, episode_number, priority, response_ms, poster_image_url
+          FROM autonomous_streams
+          WHERE status = 'active'
+            AND type IN ('movie', 'series', 'program')
+          ORDER BY priority DESC, COALESCE(response_ms, 99999) ASC, updated_at DESC
+        `).all() as Array<any>;
+
+        const upClean = db.prepare(`
+          UPDATE autonomous_streams
+          SET title = ?,
+              normalized_title = ?,
+              failover_group = ?,
+              category = ?,
+              broadcaster = ?,
+              platform_brand = ?,
+              audio_lang = ?,
+              origin_scope = ?,
+              media_kind = ?,
+              iptv_group = ?,
+              season_number = ?,
+              episode_number = ?,
+              release_year = ?,
+              updated_at = ?
+          WHERE id = ?
+        `);
+        const markDup = db.prepare(`
+          UPDATE autonomous_streams
+          SET status = 'inactive',
+              is_active = 0,
+              quarantine_reason = 'Mükerrer kopya birleştirildi',
+              updated_at = ?
+          WHERE id = ?
+        `);
+
+        // Track unique stream_urls and unique (type + failover_group + audio_lang) for deduplication
+        const seenStreamUrl = new Set<string>();
+        const seenCanonical = new Set<string>();
+        const keptPrograms: Array<{
+          id: string;
+          baseKey: string;
+          baseName: string;
+          type: string;
+          season: number;
+          ep: number | null;
+          year: number | null;
+          rawTitle: string;
+        }> = [];
+
+        for (const r of allVod) {
+          const urlKey = (r.stream_url || "").trim().toLowerCase();
+          if (urlKey && seenStreamUrl.has(urlKey)) {
+            markDup.run(nowV8, r.id);
+            continue;
+          }
+
+          let cleaned = deriveTitleFromSlugUrl(r.source_website || r.stream_url, r.title);
+          if (!cleaned || cleaned === "Bilinmeyen" || /^https?:\/\//i.test(cleaned)) {
+            cleaned = stripBroadcasterAndShowNoise(r.title) || r.title;
+          }
+          // Special cleanup for Jasmine
+          if (/^jasmine/i.test(cleaned) && (r.type === "series" || /hbo|dizisi/i.test(r.title))) {
+            const epM = cleaned.match(/(\d{1,2})\.\s*b[oö]l[uü]m/i) || r.title.match(/(\d{1,2})\.\s*b[oö]l[uü]m/i);
+            const epN = epM ? parseInt(epM[1], 10) : r.episode_number || 1;
+            cleaned = `Jasmine 1. Sezon ${epN}. Bölüm`;
+          }
+
+          const meta = extractVodMetadata(
+            cleaned,
+            r.stream_url,
+            r.category,
+            r.source,
+            r.source_website,
+            r.variants,
+            r.type,
+            r.geo_country
+          );
+
+          const finalSeason =
+            r.type === "series" || r.type === "program"
+              ? meta.seasonNumber ?? r.season_number ?? 1
+              : null;
+          let finalEp =
+            r.type === "series" || r.type === "program"
+              ? meta.episodeNumber ?? r.episode_number ?? null
+              : null;
+          // Discard bogus year-as-episode (e.g. 2014 stored as episode_number on Var Mısın Yok Musun)
+          if (finalEp !== null && finalEp >= 1900 && finalEp <= 2030) {
+            finalEp = null;
+          }
+
+          // Reconstruct clean canonical title with S. Sezon E. Bölüm for Tuzak / Şaşkın Bakkal
+          if ((r.type === "series" || r.type === "program") && finalEp !== null && !/\b\d+\.\s*B[oö]l[uü]m\b/i.test(cleaned)) {
+            cleaned = `${cleaned} ${finalSeason || 1}. Sezon ${finalEp}. Bölüm`;
+          }
+
+          // Fix Turkish cinema categorization on Siccin / Dabbe / modern Turkish movies
+          let finalCat = r.category || "Sinema";
+          let finalAudio = meta.audioLang;
+          const releaseYear = meta.releaseYear ?? r.release_year ?? null;
+          if (
+            r.type === "movie" &&
+            isTurkishCinemaMovie({
+              title: cleaned,
+              category: finalCat,
+              source: r.source,
+              source_website: r.source_website,
+              stream_url: r.stream_url,
+              geo_country: r.geo_country,
+              release_year: releaseYear,
+              type: "movie",
+            })
+          ) {
+            finalCat = isYesilcamMovie({
+              title: cleaned,
+              category: finalCat,
+              source: r.source,
+              source_website: r.source_website,
+              geo_country: r.geo_country,
+              release_year: releaseYear,
+              type: "movie",
+            })
+              ? "Yeşilçam"
+              : "Türk Sineması";
+            if (!/\b(dublaj|altyaz)/i.test(cleaned)) {
+              finalAudio = "yerli";
+            }
+          } else if (r.type === "program") {
+            finalCat = detectTvProgramCategory({
+              title: cleaned,
+              category: finalCat,
+              source_website: r.source_website,
+              stream_url: r.stream_url,
+              type: "program",
+            });
+            finalAudio = "yerli";
+          }
+
+          const updatedTax = computeIptvTaxonomy({
+            title: cleaned,
+            type: r.type,
+            category: finalCat,
+            geo_country: r.geo_country,
+            source: r.source,
+            source_website: r.source_website,
+            stream_url: r.stream_url,
+            audio_lang: finalAudio,
+            platform_brand: meta.platformBrand,
+            broadcaster: meta.broadcaster || r.broadcaster,
+            release_year: releaseYear,
+          });
+
+          const normTitle = cleaned.toLowerCase().replace(/[^a-z0-9çğıöşü]+/g, " ").trim();
+          const fGroup = normalizeFailoverGroup(cleaned, r.type);
+
+          // For series/movies with clear episode or movie identity, collapse identical mirrors cleanly
+          const canDedupKey =
+            r.type === "movie"
+              ? `movie:${fGroup}`
+              : finalEp !== null && !/var mısın|eser yenenler|apartmanlar|lezzet düşkünleri|müge anlı|esra erol|nihat hatipoğlu|temizlik benim/i.test(cleaned)
+              ? `${r.type}:${fGroup}`
+              : null;
+
+          if (canDedupKey && seenCanonical.has(canDedupKey)) {
+            markDup.run(nowV8, r.id);
+            continue;
+          }
+          if (urlKey) seenStreamUrl.add(urlKey);
+          if (canDedupKey) seenCanonical.add(canDedupKey);
+
+          upClean.run(
+            cleaned,
+            normTitle,
+            fGroup,
+            finalCat,
+            meta.broadcaster || r.broadcaster || null,
+            meta.platformBrand,
+            finalAudio,
+            updatedTax.originScope,
+            updatedTax.mediaKind,
+            updatedTax.iptvGroup,
+            finalSeason,
+            finalEp,
+            releaseYear,
+            nowV8,
+            r.id
+          );
+
+          if (r.type === "program") {
+            const baseName = stripBroadcasterAndShowNoise(cleaned)
+              .replace(/\s+\d+\.\s*Sezon.*$/i, "")
+              .replace(/\s+\d+\.\s*B[oö]l[uü]m.*$/i, "")
+              .replace(/\s+Cem Y[ıi]lmaz$/i, "")
+              .trim();
+            keptPrograms.push({
+              id: r.id,
+              baseKey: baseName.toLowerCase(),
+              baseName,
+              type: r.type,
+              season: finalSeason || 1,
+              ep: finalEp,
+              year: releaseYear,
+              rawTitle: cleaned,
+            });
+          }
+        }
+
+        // Sequential episode numbering for TV programs that had null or identical placeholder episode_number (like Var Mısın Yok Musun = 55)
+        const progGroups = new Map<string, typeof keptPrograms>();
+        for (const p of keptPrograms) {
+          if (!progGroups.has(p.baseKey)) progGroups.set(p.baseKey, []);
+          progGroups.get(p.baseKey)!.push(p);
+        }
+        const upProgEp = db.prepare(`
+          UPDATE autonomous_streams
+          SET title = ?, normalized_title = ?, failover_group = ?, season_number = ?, episode_number = ?, updated_at = ?
+          WHERE id = ?
+        `);
+        for (const [, items] of progGroups) {
+          if (items.length <= 1 && items[0]?.ep !== null) continue;
+          const epCounts = new Map<number, number>();
+          for (const it of items) {
+            if (it.ep !== null) epCounts.set(it.ep, (epCounts.get(it.ep) || 0) + 1);
+          }
+          const needsSequential =
+            items.some((it) => it.ep === null) ||
+            Array.from(epCounts.values()).some((cnt) => cnt > 1);
+          if (!needsSequential) continue;
+
+          // Sort ascending by existing ep/year/id so numbering is stable 1..N
+          items.sort((a, b) => (a.ep || 9999) - (b.ep || 9999) || (a.year || 2026) - (b.year || 2026) || a.id.localeCompare(b.id));
+          items.forEach((it, idx) => {
+            const epNum = idx + 1;
+            const sNum = 1;
+            const newTitle = `${it.baseName} ${sNum}. Sezon ${epNum}. Bölüm`;
+            const norm = newTitle.toLowerCase().replace(/[^a-z0-9çğıöşü]+/g, " ").trim();
+            const fg = normalizeFailoverGroup(newTitle, "program");
+            upProgEp.run(newTitle, norm, fg, sNum, epNum, nowV8, it.id);
+          });
+        }
+      });
+      db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('catalog_integrity_cleanup_v8', '1', ?)").run(
+        nowV8
+      );
+      console.log("[DB] Completed catalog_integrity_cleanup_v8.");
+    }
+  } catch (err) {
+    console.error("[DB] Error running catalog_integrity_cleanup_v8:", err);
+  }
+
+  // Incremental catalog integrity v9: catch Turkish uppercase İ prefixes, Jasmine series conversion,
+  // double episode numbers ("77. 1. Sezon 77. Bölüm"), TV8 clickbait promo clips, and Wikimedia Commons thumbnails
+  try {
+    const v9Done = db.prepare("SELECT value FROM engine_settings WHERE key = 'catalog_integrity_cleanup_v9'").get();
+    if (!v9Done) {
+      const nowV9 = new Date().toISOString();
+      withTransaction(db, () => {
+        // 1. Force ALL Jasmine episodes into a single Max / HBO series
+        const jasRows = db.prepare(`
+          SELECT id, title, episode_number, season_number
+          FROM autonomous_streams
+          WHERE status = 'active' AND lower(title) LIKE 'jasmine%'
+        `).all() as Array<{ id: string; title: string; episode_number?: number | null; season_number?: number | null }>;
+        const upJas = db.prepare(`
+          UPDATE autonomous_streams
+          SET type = 'series',
+              title = ?,
+              normalized_title = ?,
+              failover_group = ?,
+              category = 'Yabancı Dizi',
+              platform_brand = 'Max / HBO',
+              origin_scope = 'yabanci',
+              media_kind = 'series',
+              iptv_group = 'Yabancı Platform · Max / HBO',
+              audio_lang = 'altyazili',
+              season_number = 1,
+              episode_number = ?,
+              updated_at = ?
+          WHERE id = ?
+        `);
+        for (const j of jasRows) {
+          const epM = j.title.match(/(\d{1,2})\.\s*b[oö]l[uü]m/i);
+          const epN = j.episode_number || (epM ? parseInt(epM[1], 10) : 1);
+          const tNew = `Jasmine 1. Sezon ${epN}. Bölüm`;
+          upJas.run(tNew, tNew.toLowerCase().replace(/[^a-z0-9çğıöşü]+/g, " ").trim(), normalizeFailoverGroup(tNew, "series"), epN, nowV9, j.id);
+        }
+
+        // 2. Quarantine TV8 short promo/clickbait news clips misclassified as program/series
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET status = 'quarantined',
+              quarantine_reason = 'Kısa promo / tanıtım kesiti (bölüm değil)',
+              is_active = 0,
+              updated_at = ?
+          WHERE status = 'active'
+            AND type IN ('series', 'program')
+            AND (
+              lower(title) LIKE '%yakında s%rle%'
+              OR lower(title) LIKE '%yakında sizlerle%'
+              OR lower(title) LIKE '%soke eden olay%'
+              OR lower(title) LIKE '%şoke eden olay%'
+              OR lower(title) LIKE '%unlu sunucu%'
+              OR lower(title) LIKE '%gozyaslarini tutamadi%'
+              OR lower(title) LIKE '%gözyaşlarını tutamadı%'
+              OR lower(title) LIKE '%yasamdan hikayeler de%'
+              OR lower(title) LIKE '%90 larin populer%'
+            )
+        `).run(nowV9);
+
+        // 3. Clear Wikimedia Commons random photos on series/programs
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET poster_image_url = NULL, updated_at = ?
+          WHERE status != 'quarantined'
+            AND type IN ('series', 'program')
+            AND lower(coalesce(poster_image_url, '')) LIKE '%upload.wikimedia.org/wikipedia/commons/%'
+        `).run(nowV9);
+
+        // 4. Re-clean all active movie/series/program titles with fixed Turkish İ regex
+        const activeRows = db.prepare(`
+          SELECT id, title, type, season_number, episode_number, release_year
+          FROM autonomous_streams
+          WHERE status = 'active' AND type IN ('movie', 'series', 'program')
+        `).all() as Array<{ id: string; title: string; type: string; season_number?: number | null; episode_number?: number | null; release_year?: number | null }>;
+        const upTitle = db.prepare(`
+          UPDATE autonomous_streams
+          SET title = ?, normalized_title = ?, failover_group = ?, updated_at = ?
+          WHERE id = ?
+        `);
+        for (const r of activeRows) {
+          let cleaned = stripBroadcasterAndShowNoise(r.title);
+          if (r.type === "series" || r.type === "program") {
+            cleaned = cleaned.replace(/\s+(\d{1,4})\.\s+(\d{1,2}\.\s*Sezon\s+\1\.\s*B[oö]l[uü]m)/gi, " $2");
+            if (/^tuzak\b/i.test(cleaned) && r.episode_number && !/\bsezon\b/i.test(cleaned)) {
+              cleaned = `Tuzak ${r.season_number || 1}. Sezon ${r.episode_number}. Bölüm`;
+            }
+          }
+          if (cleaned && cleaned !== r.title && cleaned.length >= 2) {
+            upTitle.run(
+              cleaned,
+              cleaned.toLowerCase().replace(/[^a-z0-9çğıöşü]+/g, " ").trim(),
+              normalizeFailoverGroup(cleaned, r.type),
+              nowV9,
+              r.id
+            );
+          }
+        }
+      });
+      db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('catalog_integrity_cleanup_v9', '1', ?)").run(
+        nowV9
+      );
+      console.log("[DB] Completed catalog_integrity_cleanup_v9.");
+    }
+  } catch (err) {
+    console.error("[DB] Error running catalog_integrity_cleanup_v9:", err);
+  }
+
+  // Incremental catalog integrity v10: unescape HTML entities in stream_url, fix Kırmızı Oda / Şaşkın Bakkal 216 /
+  // Var Mısın Yok Musun / Recep İvedik 8 / Temizlik Benim İşim / Halef, and collapse duplicate episode mirrors
+  try {
+    const v10Done = db.prepare("SELECT value FROM engine_settings WHERE key = 'catalog_integrity_cleanup_v10'").get();
+    if (!v10Done) {
+      const nowV10 = new Date().toISOString();
+      withTransaction(db, () => {
+        // 1. Decode &amp; in stream_url across all streams safely (deactivating duplicate if unescaped URL already exists)
+        const ampRows = db.prepare(`SELECT id, stream_url FROM autonomous_streams WHERE stream_url LIKE '%&amp;%'`).all() as Array<{ id: string; stream_url: string }>;
+        for (const ar of ampRows) {
+          const cleanUrl = ar.stream_url.replace(/&amp;/g, "&");
+          const existingClean = db.prepare(`SELECT id FROM autonomous_streams WHERE stream_url = ? AND id != ?`).get(cleanUrl, ar.id) as { id: string } | undefined;
+          if (existingClean) {
+            db.prepare(`DELETE FROM autonomous_streams WHERE id = ?`).run(ar.id);
+          } else {
+            db.prepare(`UPDATE autonomous_streams SET stream_url = ?, updated_at = ? WHERE id = ?`).run(cleanUrl, nowV10, ar.id);
+          }
+        }
+
+        // 2. Fix Recep İvedik 8 misclassified as series ("Recep İvedik 8 Bölüm 1: Veresiye 2026 1. Sezon 8. Bölüm")
+        const activeRecep8Movie = db.prepare(`
+          SELECT id FROM autonomous_streams
+          WHERE status = 'active' AND type = 'movie' AND lower(title) LIKE '%recep İvedik 8%' OR (status = 'active' AND type = 'movie' AND lower(title) LIKE '%recep ivedik 8%')
+          LIMIT 1
+        `).get() as { id: string } | undefined;
+        const badRecepRows = db.prepare(`
+          SELECT id FROM autonomous_streams
+          WHERE status = 'active' AND type = 'series' AND (lower(title) LIKE '%recep ivedik 8%' OR lower(title) LIKE '%recep İvedik 8%')
+        `).all() as Array<{ id: string }>;
+        for (const br of badRecepRows) {
+          if (activeRecep8Movie) {
+            db.prepare(`UPDATE autonomous_streams SET status = 'inactive', is_active = 0, quarantine_reason = 'Mükerrer film kaydı birleştirildi', updated_at = ? WHERE id = ?`).run(nowV10, br.id);
+          } else {
+            db.prepare(`
+              UPDATE autonomous_streams
+              SET type = 'movie',
+                  title = 'Recep İvedik 8: Veresiye',
+                  normalized_title = 'recep i vedik 8 veresiye',
+                  failover_group = 'movie:recepivedik8veresiye',
+                  category = 'Sinema',
+                  media_kind = 'movie',
+                  origin_scope = 'yerli',
+                  iptv_group = 'Türk Sineması',
+                  platform_brand = 'Disney+',
+                  audio_lang = 'yerli',
+                  release_year = 2026,
+                  season_number = NULL,
+                  episode_number = NULL,
+                  updated_at = ?
+              WHERE id = ?
+            `).run(nowV10, br.id);
+          }
+        }
+
+        // 3. Ensure Kırmızı Oda is series (not program), remove program duplicates, clean doubled title
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET type = 'series', category = 'Dizi', media_kind = 'series', iptv_group = 'Ulusal Kanallar · TV8', updated_at = ?
+          WHERE status = 'active' AND lower(title) LIKE '%kırmızı oda%'
+        `).run(nowV10);
+
+        // 4. Şaşkın Bakkal 216: standardize on single series ("Şaşkın Bakkal 216 1. Sezon 3. Bölüm"), deactivate duplicate program row
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET status = 'inactive', is_active = 0, quarantine_reason = 'Mükerrer program kaydı (dizi altında gruplandı)', updated_at = ?
+          WHERE status = 'active' AND type = 'program' AND lower(title) LIKE '%şaşkın bakkal%'
+        `).run(nowV10);
+        db.prepare(`
+          UPDATE autonomous_streams
+          SET title = 'Şaşkın Bakkal 216 1. Sezon 3. Bölüm',
+              normalized_title = 'şaşkın bakkal 216 1 sezon 3 bölüm',
+              failover_group = 'series:saskinbakkal216s1e3',
+              category = 'Dizi',
+              season_number = 1,
+              episode_number = 3,
+              updated_at = ?
+          WHERE status = 'active' AND lower(title) LIKE '%şaşkın bakkal%'
+        `).run(nowV10);
+
+        // 5. Re-clean all active series/program titles (fixes Var Mısın Yok Musun 427, Kırmızı Oda Kırmızı Oda, Temizlik Benim İşim, Halef)
+        const spRows = db.prepare(`
+          SELECT id, title, type, season_number, episode_number, stream_url
+          FROM autonomous_streams
+          WHERE status = 'active' AND type IN ('series', 'program')
+          ORDER BY
+            CASE WHEN lower(stream_url) LIKE '%.m3u8%' THEN 0 ELSE 1 END ASC,
+            COALESCE(season_number, 1) ASC,
+            COALESCE(episode_number, 9999) ASC,
+            updated_at DESC
+        `).all() as Array<{
+          id: string;
+          title: string;
+          type: string;
+          season_number: number | null;
+          episode_number: number | null;
+          stream_url: string;
+        }>;
+
+        const upSp = db.prepare(`
+          UPDATE autonomous_streams
+          SET title = ?, normalized_title = ?, failover_group = ?, season_number = ?, episode_number = ?, updated_at = ?
+          WHERE id = ?
+        `);
+        const markDupSp = db.prepare(`
+          UPDATE autonomous_streams
+          SET status = 'inactive', is_active = 0, quarantine_reason = 'Mükerrer bölüm kaydı tekilleştirildi', updated_at = ?
+          WHERE id = ?
+        `);
+
+        const seenEpKey = new Set<string>();
+        const seenStreamUrl = new Set<string>();
+        for (const r of spRows) {
+          let cleaned = stripBroadcasterAndShowNoise(r.title);
+          let sNum = r.season_number || 1;
+          let eNum = r.episode_number;
+          if (!eNum) {
+            const m = cleaned.match(/(\d{1,4})\.\s*B[oö]l[uü]m/i);
+            if (m) eNum = parseInt(m[1], 10);
+          }
+          if (eNum && !/\d+\.\s*Sezon/i.test(cleaned)) {
+            const baseOnly = cleaned.replace(/\s+\d{1,4}\.\s*B[oö]l[uü]m.*$/i, "").trim();
+            if (baseOnly.length >= 2) {
+              cleaned = `${baseOnly} ${sNum}. Sezon ${eNum}. Bölüm`;
+            }
+          }
+          const urlKey = (r.stream_url || "").trim().toLowerCase();
+          const fGroup = normalizeFailoverGroup(cleaned, r.type);
+
+          // Special check for Var Mısın Yok Musun: ATV has clean ep 1..39, TV8 had duplicate Cem Yılmaz part1..5 rows under ep 1..12
+          const isVmymTv8Dup =
+            /^var mısın yok musun\b/i.test(cleaned) &&
+            /varmisin_yokmusun_cmylmz/i.test(urlKey) &&
+            seenStreamUrl.has(urlKey);
+
+          const dedupKey = eNum ? `${r.type}:${fGroup}` : null;
+          if (isVmymTv8Dup || (dedupKey && seenEpKey.has(dedupKey))) {
+            markDupSp.run(nowV10, r.id);
+            continue;
+          }
+          if (urlKey) seenStreamUrl.add(urlKey);
+          if (dedupKey) seenEpKey.add(dedupKey);
+
+          upSp.run(
+            cleaned,
+            cleaned.toLowerCase().replace(/[^a-z0-9çğıöşü]+/g, " ").trim(),
+            fGroup,
+            sNum,
+            eNum,
+            nowV10,
+            r.id
+          );
+        }
+      });
+      db.prepare("INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('catalog_integrity_cleanup_v10', '1', ?)").run(
+        nowV10
+      );
+      console.log("[DB] Completed catalog_integrity_cleanup_v10.");
+    }
+  } catch (err) {
+    console.error("[DB] Error running catalog_integrity_cleanup_v10:", err);
+  }
 }
 
 // ----------------------------------------------------
 // High-Level Data Methods
 // ----------------------------------------------------
+
+export function detectNationalBroadcasterByTitle(title: string): string | null {
+  const folded = (title || "")
+    .replace(/İ/g, "i")
+    .replace(/I/g, "i")
+    .toLowerCase()
+    .replace(/ı/g, "i")
+    .replace(/ğ/g, "g")
+    .replace(/ü/g, "u")
+    .replace(/ş/g, "s")
+    .replace(/ö/g, "o")
+    .replace(/ç/g, "c");
+
+  if (/\b(uzak sehir|esref ruya|arka sokaklar|inci taneleri|guller ve gunahlar|tatli intikam|omur usta|uc kiz kardes|yargi|annem ankara|gelinim mutfakta|neler oluyor hayatta)\b/.test(folded)) {
+    return "Kanal D";
+  }
+  if (/\b(teskilat|gonul dagi|mehmed:? fetihler sultani|tasacak bu deniz|kudus fatihi|bir zamanlar istanbul|kod adi kirlangic|yeditepe istanbul|seksenler|tuzlu kahve|3'?te 3)\b/.test(folded)) {
+    return "TRT 1";
+  }
+  if (/\b(kizil goncalar|halef|yeralti|hudutsuz sevda|sakir pasa|kirli sepeti|kiskanmak|yabani|mucize doktor|ilk sevdan|leyla:? hayat)\b/.test(folded)) {
+    return "NOW";
+  }
+  if (/\b(sahipsizler|yali capkini|kral kaybederse|sevdigim sensin|carpinti|kaderimin oyunu|sefirin kizi|anne yarisi|sen aglama istanbul)\b/.test(folded)) {
+    return "Star TV";
+  }
+  if (/\b(kizilcik serbeti|bahar\b|sandik kokusu|deha\b|siyah kalp|sevdan bir ates|muhtemel ask|deniz yildizi|guldur guldur|veliaht)\b/.test(folded)) {
+    return "Show TV";
+  }
+  if (/\b(kurulus osman|kurulus orhan|bir gece masali|can borcu|kardelenler|sustali ceylan|kim milyoner|muge anli|esra erol|nihat hatipoglu|gunesin dogdugu yer|alti ustu istanbul)\b/.test(folded)) {
+    return "ATV";
+  }
+  if (/\b(tuzak\b|saskin bakkal|kirmizi oda|survivor|masterchef|o ses turkiye|eser yenenler|apartmanlar yarisiyor|lezzet duskunleri|temizlik benim isim|yemekteyiz|zuhal topal)\b/.test(folded)) {
+    return "TV8";
+  }
+  return null;
+}
 
 export function extractVodMetadata(
   title: string,
@@ -2398,15 +3377,15 @@ export function extractVodMetadata(
   mediaKind: MediaKind;
   iptvGroup: string;
 } {
-  const t = title || "";
+  const t = stripBroadcasterAndShowNoise(title || "") || title || "";
   const combined = `${t} ${category || ""} ${source || ""} ${sourceWebsite || ""} ${streamUrl || ""}`.toLowerCase();
 
   let releaseYear: number | null = null;
-  const parenYear = t.match(/\((19[5-9]\d|20[0-2]\d)\)/);
+  const parenYear = `${title || ""} ${t}`.match(/\((19[5-9]\d|20[0-2]\d)\)/);
   if (parenYear) {
     releaseYear = parseInt(parenYear[1], 10);
   } else {
-    const bareYear = `${t} ${sourceWebsite || ""}`.match(/\b(19[5-9]\d|20[0-2]\d)\b/);
+    const bareYear = `${title || ""} ${t} ${sourceWebsite || ""}`.match(/\b(19[5-9]\d|20[0-2]\d)\b/);
     if (bareYear) releaseYear = parseInt(bareYear[1], 10);
   }
 
@@ -2428,6 +3407,12 @@ export function extractVodMetadata(
   else if (/filmmakinesi|filmakinesi/i.test(combined)) broadcaster = "FilmMakinesi";
   else if (/dizipal/i.test(combined)) broadcaster = "DiziPal";
 
+  // Upgrade aggregator/missing broadcaster to authentic national TV broadcaster when show identity is known
+  const nationalMatch = detectNationalBroadcasterByTitle(t);
+  if (nationalMatch && (!broadcaster || ["DDizi", "TrDiziİzle", "PuhuTV", "FilmMakinesi"].includes(broadcaster))) {
+    broadcaster = nationalMatch;
+  }
+
   let seasonNumber: number | null = null;
   let episodeNumber: number | null = null;
   const seMatch = `${t} ${streamUrl || ""} ${sourceWebsite || ""}`.match(/\bS(\d{1,2})\s*E(\d{1,3})\b/i);
@@ -2435,16 +3420,40 @@ export function extractVodMetadata(
     seasonNumber = parseInt(seMatch[1], 10);
     episodeNumber = parseInt(seMatch[2], 10);
   } else {
-    const trSeason = `${t} ${sourceWebsite || ""}`.match(/(\d{1,2})\.?\s*sezon|sezon[-_=](\d{1,2})|activeSeasonNumber=(\d{1,2})/i);
+    const trSeason = `${t} ${sourceWebsite || ""}`.match(
+      /(\d{1,2})[-_.]?\s*sezon|sezon[-_=]?(\d{1,2})|activeSeasonNumber=(\d{1,2})/i
+    );
     if (trSeason) seasonNumber = parseInt(trSeason[1] || trSeason[2] || trSeason[3], 10);
-    const trEp = `${t} ${sourceWebsite || ""}`.match(/(\d{1,4})\.?\s*b[oö]l[uü]m|bolum[-_]?(\d{1,4})/i);
+    const trEp = `${t} ${sourceWebsite || ""}`.match(
+      /(\d{1,4})[-_.]?\s*b[oö]l[uü]m|bolum[-_=]?(\d{1,4})/i
+    );
     if (trEp) episodeNumber = parseInt(trEp[1] || trEp[2], 10);
+
+    // Handle multi-episode path URLs like infilmizle.com/...-1-sezon-s/2/ or .../house-of-the-dragon-3-sezon-2026-s/12/
+    if (episodeNumber === null && sourceWebsite) {
+      const pathEpMatch = sourceWebsite.match(/sezon[^/]*\/(\d{1,3})\/?(?:[?#].*)?$/i);
+      if (pathEpMatch) {
+        episodeNumber = parseInt(pathEpMatch[1], 10);
+      } else if (/sezon(?:-s)?\/?(?:[?#].*)?$/i.test(sourceWebsite) && (typeHint === "series" || seasonNumber !== null)) {
+        episodeNumber = 1;
+      }
+    }
   }
 
-  const audioLang = detectVodAudioLanguage(title, streamUrl, category, source, sourceWebsite, variantsOrHeaders);
-  const platformBrand = detectPlatformBrand(title, streamUrl, source, sourceWebsite, category);
+  let audioLang = detectVodAudioLanguage(t, streamUrl, category, source, sourceWebsite, variantsOrHeaders);
+  let platformBrand = detectPlatformBrand(t, streamUrl, source, sourceWebsite, category, typeHint);
+  if (!platformBrand && broadcaster && ["ATV", "Show TV", "Kanal D", "Star TV", "NOW", "TV8", "TRT 1"].includes(broadcaster)) {
+    platformBrand = "Ulusal TV";
+  }
+  if (/^jasmine\b/i.test(t) && (typeHint === "series" || /hbo|dizisi/i.test(title || ""))) {
+    platformBrand = "Max / HBO";
+    if (audioLang === "orijinal") audioLang = "altyazili";
+  }
+  if (broadcaster && ["ATV", "Show TV", "Kanal D", "Star TV", "NOW", "TV8", "TRT 1"].includes(broadcaster)) {
+    if (audioLang === "orijinal") audioLang = "yerli";
+  }
   const tax = computeIptvTaxonomy({
-    title,
+    title: t,
     type: typeHint || undefined,
     category,
     geo_country: geoCountryHint,
@@ -3073,18 +4082,19 @@ export function quarantineFailoverGroup(failoverGroup: string, reason: string): 
 }
 
 export function normalizeFailoverGroup(title: string, type?: string): string {
-  const raw = (title || "").trim();
+  const raw = stripBroadcasterAndShowNoise(title || "").trim() || (title || "").trim();
   const lower = raw.toLowerCase();
   const baseNorm = lower
     .replace(/&[a-z]+;/g, " ")
-    .replace(/\b(hd|fhd|uhd|4k|sd|tv|canli|canlı|izle|1080p|720p|480p|türkçe|turkce|dublaj|altyazili|altyazılı)\b/g, " ")
+    .replace(/\b(hd|fhd|uhd|4k|sd|tv|canli|canlı|izle|1080p|720p|480p|türkçe|turkce|dublaj|altyazili|altyazılı|engelsiz|program|yeni|bölümü)\b/g, " ")
     .replace(/\b\d+\.?\s*sezon\b/gi, " ")
     .replace(/\b\d+\.?\s*b[oö]l[uü]m\b/gi, " ")
     .replace(/\bs\d{1,2}\s*e\d{1,3}\b/gi, " ")
+    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, " ")
     .replace(/[^a-z0-9ğüşıöç]+/g, "")
     .trim();
 
-  if (type === "series" || /\b(s\d+e\d+|sezon|b[oö]l[uü]m)\b/i.test(lower)) {
+  if (type === "series" || type === "program" || /\b(s\d+e\d+|sezon|b[oö]l[uü]m)\b/i.test(lower)) {
     const se = lower.match(/\bs(\d{1,2})\s*e(\d{1,3})\b/i);
     if (se) {
       return `${baseNorm || "series"}_s${se[1].padStart(2, "0")}e${se[2].padStart(2, "0")}`;
@@ -4006,16 +5016,24 @@ export const dbAdmin = {
           // Select ready queued jobs from a candidate window for fair domain balancing & reliability ranking
           const candidateWindow = Math.max(n * 8, 80);
           const vodExcludeSql = excludeVodPortals
-            ? `AND lower(url) NOT LIKE '%ddizi%'
+            ? `AND id NOT LIKE 'vod_%'
+               AND coalesce(referer, '') NOT LIKE '%/platform/%'
+               AND lower(url) NOT LIKE '%ddizi%'
                AND lower(url) NOT LIKE '%trdiziizle%'
                AND lower(url) NOT LIKE '%fullhdfilmizlesene%'
                AND lower(url) NOT LIKE '%infilmizle%'
+               AND lower(url) NOT LIKE '%filmakinesi%'
                AND lower(url) NOT LIKE '%filmmakinesi%'
                AND lower(url) NOT LIKE '%filmcehennemi%'
                AND lower(url) NOT LIKE '%dizipal%'
                AND lower(url) NOT LIKE '%puhutv.com/dizi%'
                AND lower(url) NOT LIKE '%puhutv.com/yerli-diziler%'
                AND lower(url) NOT LIKE '%tvplus.com.tr%'
+               AND lower(url) NOT LIKE '%dsmartgo%'
+               AND lower(url) NOT LIKE '%/dizi/%'
+               AND lower(url) NOT LIKE '%/film/%'
+               AND lower(url) NOT LIKE '%turkce-dublaj%'
+               AND lower(url) NOT LIKE '%turkce-altyaz%'
                AND lower(url) NOT LIKE '%showtv.com.tr/diz%'
                AND lower(url) NOT LIKE '%kanald.com.tr/diz%'
                AND lower(url) NOT LIKE '%trt1.com.tr/diz%'

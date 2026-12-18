@@ -120,7 +120,7 @@ describe("turkish-cinema-classifier", () => {
       "yesilcam"
     );
 
-    // 1990+ modern Turkish cinema
+    // 1990 stays Yeşilçam (1950–1990); 1991+ moves strictly to Güncel Türk Sineması
     assert.equal(
       classifyMovieCinemaGroup({
         title: "Karartma Geceleri (1990) — Tarık Akan",
@@ -128,6 +128,18 @@ describe("turkish-cinema-classifier", () => {
         category: "Dram / Yeşilçam",
         geo_country: "TR",
         source: "Arşiv Sinema",
+        release_year: 1990,
+      }),
+      "yesilcam"
+    );
+    assert.equal(
+      classifyMovieCinemaGroup({
+        title: "Siccin (2014)",
+        type: "movie",
+        category: "Türk Sineması",
+        geo_country: "TR",
+        source: "HD Film Cehennemi",
+        release_year: 2014,
       }),
       "turk_sinema"
     );
@@ -629,4 +641,113 @@ describe("system-upgrades-verification", () => {
       false
     );
   });
+
+  it("canonicalizes Show TV clickbait questions, extracts InFilmizle /N/ episodes, rejects TV+ false positives, and excludes vertical/KanalD rows in SQL", () => {
+    const showCanon = deriveTitleFromSlugUrl(
+      "https://www.showtv.com.tr/dizi/sahne/deniz-yildizi-1-sezon-18-bolum/123456",
+      "İsmail için bodrumdan çıkan Fırat şimdi ne yapacak?"
+    );
+    assert.equal(showCanon, "Deniz Yıldızı 1. Sezon 18. Bölüm");
+
+    const infRoot = extractVodMetadata(
+      deriveTitleFromSlugUrl("https://infilmizle.com/blade-runner-2099-bicak-sirti-1-sezon-s/", "Blade Runner 2099 1. Sezon"),
+      "https://infilmizle.com/blade-runner-2099-bicak-sirti-1-sezon-s/",
+      "Dizi",
+      "InFilmizle",
+      "https://infilmizle.com/blade-runner-2099-bicak-sirti-1-sezon-s/"
+    );
+    const infEp2 = extractVodMetadata(
+      deriveTitleFromSlugUrl("https://infilmizle.com/blade-runner-2099-bicak-sirti-1-sezon-s/2/", "Blade Runner 2099"),
+      "https://infilmizle.com/blade-runner-2099-bicak-sirti-1-sezon-s/2/",
+      "Dizi",
+      "InFilmizle",
+      "https://infilmizle.com/blade-runner-2099-bicak-sirti-1-sezon-s/2/"
+    );
+    const hotdEp12 = extractVodMetadata(
+      deriveTitleFromSlugUrl("https://infilmizle.com/house-of-the-dragon-3-sezon-2026-s/12/", "House of the Dragon"),
+      "https://infilmizle.com/house-of-the-dragon-3-sezon-2026-s/12/",
+      "Dizi",
+      "InFilmizle",
+      "https://infilmizle.com/house-of-the-dragon-3-sezon-2026-s/12/"
+    );
+    assert.equal(infRoot.seasonNumber, 1);
+    assert.equal(infRoot.episodeNumber, 1);
+    assert.equal(infEp2.seasonNumber, 1);
+    assert.equal(infEp2.episodeNumber, 2);
+    assert.equal(hotdEp12.seasonNumber, 3);
+    assert.equal(hotdEp12.episodeNumber, 12);
+
+    // Reject foreign/unrelated Live TV false positives for Turkcell TV+ and Apple TV+
+    assert.equal(detectPlatformBrand("TV+ Chincha", "https://live.example.com/tvplus-chincha.m3u8", "Canlı TV", null, null, "live_tv"), null);
+    assert.equal(detectPlatformBrand("Oromar TV+", "https://live.example.com/oromar.m3u8", "Canlı TV", null, null, "live_tv"), null);
+    assert.equal(detectPlatformBrand("NTV+", "https://live.example.com/ntvplus.m3u8", "Haber", null, null, "live_tv"), null);
+    assert.equal(detectPlatformBrand("Banner TV", "https://live.example.com/bannertv.m3u8", "Ulusal", null, null, "live_tv"), null);
+    assert.equal(detectPlatformBrand("Star TV HD", "https://live.example.com/startv.m3u8", "Doğuş Yayın Grubu", "https://www.startv.com.tr/canli-yayin", "Ulusal", "live_tv"), "Ulusal TV");
+    assert.equal(detectPlatformBrand("Güneydoğu TV", "https://live.example.com/gd.m3u8", "iptv-org", null, "Bölgesel", "live_tv"), null);
+
+    // Valid attribution across major paid/digital platforms
+    assert.equal(detectPlatformBrand("Dark 1. Sezon", "https://cdn.example/dark.m3u8", "Netflix", "https://hdfilmcehennemi.land/netflix-dizileri-izle/"), "Netflix");
+    assert.equal(detectPlatformBrand("The Mandalorian", "https://cdn.example/mando.m3u8", "Disney+", "https://dizipal.example/disney-plus/"), "Disney+");
+    assert.equal(detectPlatformBrand("The Boys", "https://cdn.example/boys.m3u8", "Prime Video", "https://amazon.example/boys"), "Prime Video");
+    assert.equal(detectPlatformBrand("House of the Dragon", "https://cdn.example/hotd.m3u8", "HBO Max", "https://hbo.example/hotd"), "Max / HBO");
+    assert.equal(detectPlatformBrand("Severance", "https://cdn.example/sev.m3u8", "Apple TV+", "https://tv.apple.com/tr/show/severance"), "Apple TV+");
+    assert.equal(detectPlatformBrand("Bad Monkey 1. Sezon 1. Bölüm", "https://cdn.example/bm.m3u8", "HD Film Cehennemi", "https://www.hdfilmcehennemi.land/bolum/bad-monkey-1-sezon-1-bolum/"), "Apple TV+");
+    assert.equal(detectPlatformBrand("Gibi 5. Sezon", "https://cdn.example/gibi.m3u8", "Exxen", "https://exxen.com/gibi"), "Exxen");
+    assert.equal(detectPlatformBrand("Prens 2. Sezon", "https://cdn.example/prens.m3u8", "BluTV", "https://blutv.com/prens"), "BluTV");
+    assert.equal(detectPlatformBrand("Şahsiyet 2. Sezon", "https://cdn.example/sahsiyet.m3u8", "Gain", "https://gain.tv/sahsiyet"), "Gain");
+    assert.equal(detectPlatformBrand("Mahsun J 1. Sezon 1. Bölüm", "https://cdn.example/mj.m3u8", "FilmMakinesi", "https://filmakinesi.biz/dizi/mahsun-j/sezon-1/bolum-1"), "Gain");
+    assert.equal(detectPlatformBrand("Turkcell TV+ Sinema", "https://tvplus.com.tr/vod/movie.m3u8", "Turkcell TV+", "https://tvplus.com.tr"), "Turkcell TV+");
+
+    const db = getRawDb();
+    const nowIso = new Date().toISOString();
+    const badIds = ["bad-vert-1", "bad-kd-1", "bad-tnt-1"];
+    const ins = db.prepare(`
+      INSERT OR REPLACE INTO autonomous_streams (
+        id, title, normalized_title, type, category, resolution, stream_url, source, source_website,
+        status, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, 'series', 'Dizi', ?, ?, 'Kanal D', ?, 'active', 1, ?, ?)
+    `);
+    ins.run(badIds[0], "Dikey Klip", "dikeyklip", "608x1080", "https://cdn.example/vert_608x1080.mp4", "https://www.kanald.com.tr/dizi/clip", nowIso, nowIso);
+    ins.run(badIds[1], "Kanal D - Anasayfa", "kanald", "1920x1080", "https://cdn.example/home.m3u8", "https://www.kanald.com.tr/", nowIso, nowIso);
+    ins.run(badIds[2], "Kısa Tanıtım", "kisatanitim", "1280x720", "https://cdn.example/tntkisa_promo.m3u8", "https://www.kanald.com.tr/shorts/1", nowIso, nowIso);
+
+    try {
+      const vodIds = new Set(
+        (db.prepare(`SELECT id FROM autonomous_streams WHERE ${PURE_VOD_SQL_CONDITION}`).all() as { id: string }[]).map((r) => r.id)
+      );
+      for (const bid of badIds) {
+        assert.equal(vodIds.has(bid), false, `Expected ${bid} to be excluded by PURE_VOD_SQL_CONDITION`);
+      }
+    } finally {
+      db.prepare("DELETE FROM autonomous_streams WHERE id IN (?, ?, ?)").run(...badIds);
+    }
+  });
+
+  it("strips Engelsiz/Program İzle/CMS IDs and keeps Jasmine grouped as Max / HBO series", () => {
+    const tuzak = deriveTitleFromSlugUrl(
+      "https://www.tv8.com.tr/tuzak/tuzak-dizisi-engelsiz-izle-22-bolum-138622-video.htm",
+      "Tuzak Dizisi Engelsiz İzle - 22. - TV8"
+    );
+    assert.equal(tuzak, "Tuzak 22. Bölüm");
+
+    const vmym = deriveTitleFromSlugUrl(
+      "https://www.atv.com.tr/var-misin-yok-musun",
+      "Program İzle – Var Mısın Yok Musun"
+    );
+    assert.equal(vmym, "Var Mısın Yok Musun");
+
+    const jas = extractVodMetadata(
+      "Jasmine (2025) HBO Max Dizisi 1. Bölüm",
+      "https://cdn.example/jasmine-1.m3u8",
+      "Dizi",
+      "InFilmizle",
+      "https://infilmizle.com/filmlerss/jasmine-1-sezon/",
+      null,
+      "series"
+    );
+    assert.equal(jas.platformBrand, "Max / HBO");
+    assert.equal(jas.seasonNumber, 1);
+    assert.equal(jas.episodeNumber, 1);
+  });
 });
+

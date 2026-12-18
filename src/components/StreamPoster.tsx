@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Film, Tv } from "lucide-react";
+import { isClientRateLimited } from "../lib/client-cache-queue";
 
 interface StreamPosterProps {
   src?: string | null;
@@ -8,11 +9,35 @@ interface StreamPosterProps {
   variant?: "movie" | "series" | "program";
 }
 
+const failedPosterUrls = new Set<string>();
+const MAX_ACTIVE_PROXY_POSTERS = 3;
+let activeProxyPosters = 0;
+const waitingProxyResolvers: Array<() => void> = [];
+
+function acquireProxySlot(): Promise<void> {
+  if (activeProxyPosters < MAX_ACTIVE_PROXY_POSTERS) {
+    activeProxyPosters += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    waitingProxyResolvers.push(() => {
+      activeProxyPosters += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseProxySlot(): void {
+  activeProxyPosters = Math.max(0, activeProxyPosters - 1);
+  const next = waitingProxyResolvers.shift();
+  if (next) next();
+}
+
 function isPlaceholderPoster(url?: string | null): boolean {
   const u = (url || "").trim().toLowerCase();
   if (!u || !u.startsWith("http")) return true;
   return (
-    u.includes("upload.wikimedia.org") && u.includes("kanal_d") ||
+    (u.includes("upload.wikimedia.org") && u.includes("kanal_d")) ||
     u.endsWith(".svg") ||
     u.includes(".svg?") ||
     u.includes("image.kanald.com.tr") ||
@@ -21,12 +46,47 @@ function isPlaceholderPoster(url?: string | null): boolean {
 }
 
 export function StreamPoster({ src, alt, className = "w-full h-full object-cover", variant = "movie" }: StreamPosterProps) {
-  const cleanSrc = src && !isPlaceholderPoster(src) ? src : "";
-  const [stage, setStage] = useState<"direct" | "proxy" | "fallback">(cleanSrc ? "direct" : "fallback");
+  const cleanSrc = src && !isPlaceholderPoster(src) && !failedPosterUrls.has(src) ? src : "";
+  const [stage, setStage] = useState<"direct" | "waiting_proxy" | "proxy" | "fallback">(cleanSrc ? "direct" : "fallback");
+  const slotHeldRef = useRef(false);
+
+  const releaseOnce = () => {
+    if (slotHeldRef.current) {
+      slotHeldRef.current = false;
+      releaseProxySlot();
+    }
+  };
 
   useEffect(() => {
+    releaseOnce();
     setStage(cleanSrc ? "direct" : "fallback");
   }, [cleanSrc]);
+
+  useEffect(() => {
+    if (stage !== "waiting_proxy") return;
+    if (isClientRateLimited() || !cleanSrc) {
+      setStage("fallback");
+      return;
+    }
+    let cancelled = false;
+    void acquireProxySlot().then(() => {
+      if (cancelled) {
+        releaseProxySlot();
+        return;
+      }
+      slotHeldRef.current = true;
+      setStage("proxy");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, cleanSrc]);
+
+  useEffect(() => {
+    return () => {
+      releaseOnce();
+    };
+  }, []);
 
   if (stage === "fallback" || !cleanSrc) {
     return (
@@ -41,6 +101,10 @@ export function StreamPoster({ src, alt, className = "w-full h-full object-cover
     );
   }
 
+  if (stage === "waiting_proxy") {
+    return <div className="w-full h-full bg-[#131722] animate-pulse" aria-label={alt} />;
+  }
+
   const effectiveSrc =
     stage === "direct" ? cleanSrc : `/api/console/poster?url=${encodeURIComponent(cleanSrc)}`;
 
@@ -51,9 +115,21 @@ export function StreamPoster({ src, alt, className = "w-full h-full object-cover
       referrerPolicy="no-referrer"
       loading="lazy"
       className={className}
+      onLoad={() => {
+        if (stage === "proxy") releaseOnce();
+      }}
       onError={() => {
-        if (stage === "direct") setStage("proxy");
-        else setStage("fallback");
+        if (stage === "direct") {
+          if (isClientRateLimited()) {
+            setStage("fallback");
+          } else {
+            setStage("waiting_proxy");
+          }
+        } else {
+          releaseOnce();
+          if (src) failedPosterUrls.add(src);
+          setStage("fallback");
+        }
       }}
     />
   );

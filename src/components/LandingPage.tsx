@@ -31,7 +31,7 @@ export function LandingPage({ onNavigate }: Props) {
       icon: Sparkles,
       t: "Gemini AI İçerik Tanıma",
       d: "Bilinmeyen, başlıksız ve şifreli yayınları yapay zeka ile çözüp gerçek TV, film ve kanal adına dönüştürür",
-      tag: "Gemini 3.8 Flash",
+      tag: "Gemini 4 Hydrogen",
     },
     {
       icon: Radio,
@@ -84,7 +84,7 @@ export function LandingPage({ onNavigate }: Props) {
           {/* Zone 1: Brand */}
           <div className="flex items-center gap-3 shrink-0">
             <img
-              src="/assets/aistudio/Neon_Core_Stream_Engine_Logosu1.fotograf_logo_c7f9b2b2.png"
+              src="/assets/logo-sm.webp"
               alt="Core Stream Engine Logo"
               referrerPolicy="no-referrer"
               className="h-10 w-10 rounded-xl object-cover border border-blue-400/40 shadow-lg shadow-blue-950/60"
@@ -137,23 +137,32 @@ export function LandingPage({ onNavigate }: Props) {
 
             {/* Main Title */}
             <h1 className="text-4xl sm:text-6xl md:text-7xl font-extrabold tracking-tight text-white leading-[1.1] text-balance">
-              Core System <span className="bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400 bg-clip-text text-transparent">Engine</span>
+              Core Stream <span className="bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400 bg-clip-text text-transparent">Engine</span>
             </h1>
 
             {/* Description */}
             <p className="mt-6 text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl text-balance">
-              İnsan müdahalesi olmadan akış bulan, doğrulayan, sınıflandıran ve kendi IPTV sistemine API ile sunan arka plan motoru.
+              İnsan müdahalesi olmadan canlı TV, film, dizi ve haber akışlarını bulan, doğrulayan, sınıflandıran ve IPTV sisteminize API ile sunan otonom medya motoru.
             </p>
 
             {/* Primary Action Button */}
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3 sm:gap-4">
               <button
+                type="button"
                 onClick={() => onNavigate("/console")}
                 className="inline-flex items-center gap-2.5 rounded-xl bg-emerald-400 px-7 py-3.5 font-bold text-slate-950 shadow-lg shadow-emerald-500/20 transition-all hover:bg-emerald-300 hover:shadow-emerald-500/30 active:scale-[0.98]"
               >
-                Konsola gir <ArrowRight className="w-4 h-4" />
+                Konsola Gir <ArrowRight className="w-4 h-4" />
               </button>
               <button
+                type="button"
+                onClick={() => onNavigate("/browse")}
+                className="inline-flex items-center gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/15 hover:bg-indigo-500/25 px-6 py-3.5 text-sm font-semibold text-indigo-100 transition-colors"
+              >
+                Tam Ekran İzle
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate("/auth")}
                 className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900/60 hover:bg-slate-800/80 px-6 py-3.5 text-sm font-semibold text-slate-200 transition-colors"
               >
@@ -193,7 +202,7 @@ export function LandingPage({ onNavigate }: Props) {
           {/* Visual Showcase: Monitor Center Preview */}
           <div className="mt-14 relative rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-black/75">
             <img
-              src="/src/assets/images/stream_engine_hero_backdrop_1793505152619.jpg"
+              src="/assets/hero-showcase.webp"
               alt="Stream Engine Infrastructure Visualization"
               className="w-full h-72 sm:h-96 object-cover opacity-85"
               referrerPolicy="no-referrer"
@@ -206,19 +215,19 @@ export function LandingPage({ onNavigate }: Props) {
                 </div>
                 <div>
                   <div className="text-sm font-semibold text-white">Yerel Veritabanı Aktif</div>
-                  <div className="text-xs text-slate-400">Supabase & Lovable bağımlılıkları tamamen kaldırıldı</div>
+                  <div className="text-xs text-slate-400">SQLite &amp; Firebase Bulut Senkronizasyonu Hazır</div>
                 </div>
               </div>
               <div className="flex items-center gap-2 text-xs font-mono text-emerald-400 bg-black/75 backdrop-blur-md px-3 py-1.5 rounded-lg border border-white/12">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                20.295 Akış Yedeklendi ve Yüklendi
+                {totalCount.toLocaleString("tr-TR")} Kayıt · {activeCount.toLocaleString("tr-TR")} Aktif Yayın
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Feature Grid: Preserves all 4 original items */}
+      {/* Feature Grid */}
       <section id="features" className="py-16 border-t border-white/10 bg-black/45 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-6">
           <div className="mb-10 text-center sm:text-left">
@@ -230,7 +239,7 @@ export function LandingPage({ onNavigate }: Props) {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {items.map(({ icon: I, t, d, tag }) => (
               <div
                 key={t}

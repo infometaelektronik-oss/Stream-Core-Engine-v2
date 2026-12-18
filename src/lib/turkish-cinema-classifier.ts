@@ -60,13 +60,13 @@ export interface StreamClassifyInput {
 const YESILCAM_PATTERN =
   /yeşilçam|yesilcam|kemal sunal|cüneyt arkın|cuneyt arkin|türkan şoray|turkan soray|kadir inanır|kadir inanir|tarık akan|tarik akan|hülya koçyiğit|hulya kocyigit|orhan gencebay|fikret hakan|müjdat gezen|mujdat gezen|kartal tibet|sadri alışık|sadri alisik|münir özkul|munir ozkul|adile naşit|adile nasit|ayhan ışık|ayhan isik|ediz hun|fatma girik|filiz akın|filiz akin|ferdi tayfur|ilyas salman|şabanoğlu|sabanoglu|süt kardeşler|sut kardesler|tosun paşa|tosun pasa|sahte kabadayı|sahte kabadayi|zübük|zubuk|davaro|yüz numaralı adam|yuz numarali adam|inek şaban|inek saban|korkusuz korkak|çiçek abbas|cicek abbas|kanlı nigar|kanli nigar|selvi boylum|ali baba ve kırk haramiler|ali baba ve kirk haramiler|çöpçüler kralı|kibar feyzo|kapıcılar kralı|sakar şakir|vahşi kan|vahsi kan|bir araya gelemeyiz|sayılı kabadayılar|sayili kabadayilar|aman ne gırgır|aman ne girgir|iyi aile çocuğu|iyi aile cocugu|hababam sınıfı s[ıi]n[ıi]fta kald[ıi]|hababam sınıfı uyan[ıi]yor|hababam sınıfı tatilde|hababam sınıfı dokuz doğuruyor|hababam sınıfı güle güle|hababam sınıfı \(197\d\)|^hababam sınıfı$/i;
 
-const YESILCAM_ERA_YEAR_PATTERN = /\b(195\d|196\d|197\d|198\d)\b/;
+const YESILCAM_ERA_YEAR_PATTERN = /\b(195\d|196\d|197\d|198\d|1990)\b/;
 
 const MODERN_REMAKE_EXCLUSION_PATTERN =
-  /\b(199\d|200\d|201\d|202\d)\b|hababam sınıfı askerde|hababam sınıfı üç buçuk|hababam sınıfı yaz oyunları|\bkabadayı\b|\bfetih 1453\b|\bgemide\b|\beşkıya\b|\beskiya\b|\bamerikalı\b|\bamerikali\b|\bgecem gündüzüm\b|\bnefes\b|\bbir tat bir doku\b|\bdağ 2\b|\bbabam ve oğlum\b|\bmüslüm\b|\bcep herkülü\b/i;
+  /\b(199[1-9]|20[0-2]\d)\b|hababam sınıfı askerde|hababam sınıfı üç buçuk|hababam sınıfı yaz oyunları|\bkabadayı\b|\bfetih 1453\b|\bgemide\b|\beşkıya\b|\beskiya\b|\bamerikalı\b|\bamerikali\b|\bgecem gündüzüm\b|\bnefes\b|\bbir tat bir doku\b|\bdağ 2\b|\bbabam ve oğlum\b|\bmüslüm\b|\bcep herkülü\b|\bsiccin\b|\bdabbe\b/i;
 
 const TURKISH_CINEMA_HINT_PATTERN =
-  /türk sineması|turk sinemasi|türk filmi|turk filmi|yerli film|arşiv sinema|arsiv sinema|gemide|amerikalı|amerikali|gecem gündüzüm|eşkıya|eskiya|kabadayı|kabadayi|fetih 1453|nefes:? vatan|bir tat bir doku|cem yılmaz|cem yilmaz|şener şen|sener sen|erkan can|hababam sınıfı|babam ve oğlum|dağ 2|müslüm|cep herkülü|g\.o\.r\.a|a\.r\.o\.g|yahşi batı|yahsi bati|recep ivedik|kolpaçino|kolpacino|çakallarla dans|organize işler|vizontele|mucize|ayla\b|bergen\b|lohusa\b|ıssız adam|issiz adam|kış uykusu|ahlat ağacı|kurtlar vadisi|behzat ç|atatürk 1881|müjdemi isterim|prestij meselesi|alice müzikali/i;
+  /türk sineması|turk sinemasi|türk filmi|turk filmi|yerli film|arşiv sinema|arsiv sinema|gemide|amerikalı|amerikali|gecem gündüzüm|eşkıya|eskiya|kabadayı|kabadayi|fetih 1453|nefes:? vatan|bir tat bir doku|cem yılmaz|cem yilmaz|şener şen|sener sen|erkan can|hababam sınıfı|babam ve oğlum|dağ 2|müslüm|cep herkülü|g\.o\.r\.a|a\.r\.o\.g|yahşi batı|yahsi bati|recep ivedik|kolpaçino|kolpacino|çakallarla dans|organize işler|vizontele|mucize|ayla\b|bergen\b|lohusa\b|ıssız adam|issiz adam|kış uykusu|ahlat ağacı|kurtlar vadisi|behzat ç|atatürk 1881|müjdemi isterim|prestij meselesi|alice müzikali|siccin|dabbe|kutsal damacana|aile arasında|iki aile arasında|ölümlü dünya|eyvah eyvah|düğün dernek|kardeşim benim|deliha|eltilerin savaşı|görümce|son yemek|çatlı|catli|şeytan çocuk|seytan cocuk|aşk tesadüfleri sever|cem karaca/i;
 
 const WORLD_CLASSICS_PATTERN =
   /dünya klasikleri|dunya klasikleri|where the sidewalk ends|the stranger|orson welles|oppenheimer|interstellar|inception|dark knight|gladyatör|matrix|odyssey|resident evil|dune|john wick|hızlı ve öfkeli|hizli ve ofkeli|fast and furious|suç takımı|robin hood|in the grey|minyonlar|freddy/i;
@@ -115,7 +115,7 @@ const COMEDY_TV_PROGRAM_PATTERN =
   /\b(guldur\s*guldur|guldur-guldur|cok\s*guzel\s*hareketler|konusanlar|tolgshow|arkadasim\s*hosgeldin|komedi\s*dukkani|beyaz\s*show|ibrahim\s*selim|eser\s*yenenler|talk\s*show|stand[-\s]*up|ata\s*demirer\s*gazinosu|dogu\s*demirkol|hasan\s*can\s*kaya|mahser[- ]?i\s*cumbus|buyur\s*bi\s*burdan\s*bak|komedi\s*tv\s*program)\b/i;
 
 const REALITY_DAYTIME_TV_PROGRAM_PATTERN =
-  /\b(survivor|masterchef|o\s*ses\s*turkiye|var\s*misin\s*yok\s*musun|kim\s*milyoner\s*olmak\s*ister|milyoner|muge\s*anli|esra\s*erol|nihat\s*hatipoglu|zuhal\s*topal|gelinim\s*mutfakta|yemekteyiz|kismetse\s*olur|3'?te\s*3|didem\s*arslan|neler\s*oluyor\s*hayatta|soylemezsem\s*olmaz|magazin\s*d|cumartesi\s*surprizi|pazar\s*surprizi|gel\s*konusalim|arnavutkoy|yerli\s*program|tv\s*programi|yarisma\s*&\s*reality|gunduz\s*&\s*talk\s*show)\b/i;
+  /\b(survivor|masterchef|o\s*ses\s*turkiye|var\s*misin(?:iz)?\s*yok\s*musun|kim\s*milyoner\s*olmak\s*ister|milyoner|muge\s*anli|esra\s*erol|nihat\s*hatipoglu|zuhal\s*topal|gelinim\s*mutfakta|yemekteyiz|kismetse\s*olur|3'?te\s*3|didem\s*arslan|neler\s*oluyor\s*hayatta|soylemezsem\s*olmaz|magazin\s*d|cumartesi\s*surprizi|pazar\s*surprizi|gel\s*konusalim|apartmanlar\s*yarisiyor|lezzet\s*duskunler\w*|temizlik\s*benim\s*isim|yerli\s*program|tv\s*programi|yarisma\s*&\s*reality|gunduz\s*&\s*talk\s*show)\b/i;
 
 export function isComedyTvProgram(item: StreamClassifyInput): boolean {
   if (isNewsStreamOrProgram(item)) return false;
@@ -124,6 +124,7 @@ export function isComedyTvProgram(item: StreamClassifyInput): boolean {
   const url = item.stream_url || "";
   const site = item.source_website || "";
   if (cat.includes("komedi tv") || cat.includes("komedi program")) return true;
+  if (/binlerce\s*yillik\s*klasik\s*eserler/i.test(foldTrForMatch(title))) return false;
   return COMEDY_TV_PROGRAM_PATTERN.test(foldTrForMatch(`${title} ${site} ${url}`));
 }
 
@@ -167,12 +168,218 @@ export function detectTvProgramCategory(item: StreamClassifyInput): TvProgramCat
   return "Yarışma & Reality";
 }
 
+const TR_SLUG_WORDS: Record<string, string> = {
+  guldur: "Güldür",
+  turkiye: "Türkiye",
+  cok: "Çok",
+  guzel: "Güzel",
+  konusanlar: "Konuşanlar",
+  misin: "Misiniz",
+  var: "Var",
+  yok: "Yok",
+  muge: "Müge",
+  anli: "Anlı",
+  esra: "Esra",
+  erolda: "Erol'da",
+  hatipoglu: "Hatipoğlu",
+  milyoner: "Milyoner",
+  bolum: "Bölüm",
+  bolumu: "Bölümü",
+  sezon: "Sezon",
+  kismetse: "Kısmetse",
+  sarki: "Şarkı",
+  yil: "Yıl",
+  son: "Son",
+  deniz: "Deniz",
+  yildizi: "Yıldızı",
+  kizilcik: "Kızılcık",
+  serbeti: "Şerbeti",
+  kuzey: "Kuzey",
+  ask: "Aşk",
+  ilk: "İlk",
+  sevdan: "Sevdan",
+  ates: "Ateş",
+  muhtemel: "Muhtemel",
+  bicak: "Bıçak",
+  sirti: "Sırtı",
+  yesil: "Yeşil",
+  gun: "Gün",
+  ozel: "Özel",
+  hayati: "Hayatı",
+  baskalarinin: "Başkalarının",
+  cicekci: "Çiçekçi",
+  kiz: "Kız",
+  sahipsizler: "Sahipsizler",
+  uzak: "Uzak",
+  sehir: "Şehir",
+  esref: "Eşref",
+  ruya: "Rüya",
+  teskilat: "Teşkilat",
+  kurulus: "Kuruluş",
+  gonul: "Gönül",
+  dagi: "Dağı",
+  kizil: "Kızıl",
+  kardesler: "Kardeşler",
+  tasacak: "Taşacak",
+  mehmed: "Mehmed",
+  fetihler: "Fetihler",
+  kod: "Kod",
+  adi: "Adı",
+  kirlangic: "Kırlangıç",
+  evlilik: "Evlilik",
+  omur: "Ömür",
+  yeralti: "Yeraltı",
+};
+
+function formatTrSlugWords(slug: string): string {
+  return slug
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean)
+    .map((w) => {
+      const low = w.toLowerCase();
+      if (/^\d+$/.test(low)) return low;
+      if (TR_SLUG_WORDS[low]) return TR_SLUG_WORDS[low];
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    })
+    .join(" ")
+    .trim();
+}
+
+function decodeHtmlEntitiesBasic(input: string): string {
+  return (input || "")
+    .replace(/&#0*39;|&#x0*27;|&apos;|&rsquo;|&lsquo;/gi, "'")
+    .replace(/&quot;|&#0*34;|&ldquo;|&rdquo;/gi, '"')
+    .replace(/&amp;/gi, "&")
+    .replace(/&ndash;/gi, "–")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&nbsp;/gi, " ");
+}
+
+function normalizeKnownShowPhrasing(text: string): string {
+  return (text || "")
+    .replace(/\bSaskin\s+Bakkal\b/gi, "Şaşkın Bakkal")
+    .replace(/\bLezzet\s+Duskunler[iıİI]?\b/gi, "Lezzet Düşkünleri")
+    .replace(/\bApartmanlar\s+Yarisiyor\b/gi, "Apartmanlar Yarışıyor")
+    .replace(/\bVar\s+M[iıİI]s[iıİI]n(?:[iıİI]z)?\s+Yok\s+Musun(?:\s+Cem\s+Y[iıİI]lmaz)?\b/gi, "Var Mısın Yok Musun")
+    .replace(/\bTemizlik\s+Benim\s+[iıİI]sim\b/gi, "Temizlik Benim İşim")
+    .replace(/\bK[iıİI]rm[iıİI]z[iıİI]\s+Oda\b/gi, "Kırmızı Oda")
+    .replace(/\bK[iıİI]z\s+Babas[iıİI]\b/gi, "Kız Babası")
+    .replace(/\bMehmed\s*:?\s*Fetihler\s+Sultani\b/gi, "Mehmed: Fetihler Sultanı")
+    .replace(/\bGunesli\s+Gunler\b/gi, "Güneşli Günler")
+    .replace(/\bCicekci\s+Kiz\b/gi, "Çiçekçi Kız")
+    .replace(/\bSevdan\s+Bir\s+Ates\b/gi, "Sevdan Bir Ateş")
+    .replace(/\bAnne\s+Yarisi\b/gi, "Anne Yarısı")
+    .replace(/\bSonra\s+Gozler\s+Gorur\b/gi, "Sonra Gözler Görür")
+    .replace(/\bYeditepe\s+Istanbul\b/gi, "Yeditepe İstanbul")
+    .replace(/\bEbru\s+[iıİI]le\s+8\s*['’]?\s*[Dd]e\s+Sa[gğ]l[iıİI]k\b/gi, "Ebru ile 8'de Sağlık")
+    .replace(/\bZuhal\s+Topal\s*(?:'?[Ll]a|\s+[Ll]a)\s*Yemekteyiz\b/gi, "Zuhal Topal'la Yemekteyiz")
+    .replace(/\bJasmine\s*\(\s*2025\s*\)\s*(?:HBO\s*Max\s*)?Dizisi\b/gi, "Jasmine")
+    .replace(/\bJasmine\s+HBO\s*Max\s*Dizisi\b/gi, "Jasmine");
+}
+
+export function stripBroadcasterAndShowNoise(raw: string): string {
+  let s = decodeHtmlEntitiesBasic(raw || "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  s = s
+    // Remove leading prefixes like "Program İzle – ", "Programı İzle - ", "TV8'in yeni dizisi "
+    .replace(/^(?:program[iıİI]?|dizi(?:si)?|film)\s*[iıİI]zle\s*[–\-—:]\s*/gi, "")
+    .replace(/^TV8(?:'|\u2019)?in\s+yeni\s+dizisi\s+/gi, "")
+    // Remove leading broadcast dates on show titles: "12 Mart 2020 Eser Yenenler Show"
+    .replace(
+      /^\d{1,2}\s+(?:ocak|şubat|subat|mart|nisan|mayıs|mayis|haziran|temmuz|ağustos|agustos|eylül|eylul|ekim|kasım|kasim|aralık|aralik)\s+(?:19\d\d|20\d\d)\s+/gi,
+      ""
+    )
+    // Remove embedded broadcast dates like "8 Subat 2020", "24 Haziran 2020", "12 Eylul 2014", "17.12.2026", "14 12 2026"
+    .replace(
+      /\s+\d{1,2}\s+(?:ocak|şubat|subat|mart|nisan|mayıs|mayis|haziran|temmuz|ağustos|agustos|eylül|eylul|ekim|kasım|kasim|aralık|aralik)\s+(?:19\d\d|20\d\d)\b/gi,
+      ""
+    )
+    .replace(/\s+\d{1,2}[.\s]\d{1,2}[.\s](?:19\d\d|20\d\d)\b/g, "")
+    // Remove "Dizisi Engelsiz İzle", "Engelsiz İzle", "Engelsiz"
+    .replace(/\s*dizisi\s+engelsiz(?:\s+[iıİI]zle)?/gi, "")
+    .replace(/\s*\(?\s*engelsiz(?:\s+[iıİI]zle)?\s*\)?/gi, "")
+    // Fix "Tuzak - 22. - TV8" -> "Tuzak 22. Bölüm" BEFORE stripping broadcaster suffix
+    .replace(/\s*[-–—:]\s*(\d{1,3})\.(?:\s*[-–—]\s*(?:tv8|atv|kanal\s*d|show\s*tv))?(?:\s|$)/gi, " $1. Bölüm ")
+    // Remove "Yeni Bölüm İzle", "Tüm Bölüm İzle", "Bölümü İzle", "Programı İzle", "Program İzle" (preserving earlier <num>. Bölüm!)
+    .replace(/\b(?:yeni\s+b[oö]l[uü]m|t[uü]m\s+b[oö]l[uü]m)\s+[iıİI]zle\b/gi, "")
+    .replace(/\bprogram[iıİI]?\s+[iıİI]zle\b/gi, "")
+    .replace(/\bb[oö]l[uü]m[uü]?\s+[iıİI]zle\b/gi, "Bölüm")
+    .replace(/\s*\|\s*(?:tv8|atv|kanal\s*d|show\s*tv|star\s*tv|trt\s*1|now).*$/gi, "")
+    .replace(/\s*[-–—]\s*(?:tv8|atv|kanal\s*d|show\s*tv|star\s*tv|trt\s*1|now)\s*$/gi, "")
+    // Remove trailing 5-7 digit CMS post IDs (e.g. "78109", "90484", "86220", "75312", "42731")
+    .replace(/\s+\d{5,7}\s*$/g, "")
+    .replace(/\s+son\s*b[oö]l[uü]m\s*tek\s*par[çc]a\s*[iıİI]zle.*$/gi, "")
+    .replace(/\s+tek\s+par[çc]a(?:\s+final)?\b/gi, "")
+    .replace(/\b(?:full\s+tek\s+par[çc]a|tek\s+par[çc]a\s+full\s+hd|full\s+hd\s+[iıİI]zle|full\s+[iıİI]zle|[iıİI]zle)\b/gi, " ")
+    // Fix accidental "Uzak Şehir 77. 1. Sezon 77. Bölüm" or "Var Mısın Yok Musun 427 1. Sezon 6. Bölüm"
+    .replace(/\s+(\d{1,4})\.?\s+(\d{1,2}\.\s*Sezon\s+\d{1,4}\.\s*B[oö]l[uü]m)/gi, " $2")
+    // Fix repeated show name + "N Bölüm" or "N <Show> Son İzle atv" before "1. Sezon N. Bölüm"
+    .replace(/^(.{3,45}?)\s+\d{1,4}\s+\1(?:\s+son\s+[iıİI]zle\s+(?:atv|tv8|show\s*tv|kanal\s*d|now|trt\s*1))?\s+(\d{1,2}\.\s*Sezon\s+\d{1,4}\.\s*B[oö]l[uü]m)/gi, "$1 $2")
+    .replace(/^(.{3,45}?)\s+\d{1,4}\s*b[oö]l[uü]m\s+(\d{1,2}\.\s*Sezon\s+\d{1,4}\.\s*B[oö]l[uü]m)/gi, "$1 $2")
+    .replace(/^(.{4,40}?)\s+\1\s+\d{1,4}\s*b[oö]l[uü]m\s+(\d{1,2}\.\s*Sezon\s+\d{1,4}\.\s*B[oö]l[uü]m)/gi, "$1 $2")
+    .replace(/\s*\[\s*\]|\(\s*\)/g, "")
+    .replace(/[–\-:|]+\s*$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  s = normalizeKnownShowPhrasing(s);
+  return s.replace(/\s+/g, " ").trim();
+}
+
 export function deriveTitleFromSlugUrl(sourceWebsite?: string | null, fallbackTitle?: string | null): string {
-  const cleanFallback = String(fallbackTitle || "").replace(/\s+/g, " ").trim();
-  const isUrlFallback = /^https?:\/\//i.test(cleanFallback);
+  const rawClean = decodeHtmlEntitiesBasic(String(fallbackTitle || "")).replace(/\s+/g, " ").trim();
+  const cleanFallback = stripBroadcasterAndShowNoise(rawClean);
+  const isUrlFallback = /^https?:\/\//i.test(rawClean);
   const genericHeadings =
-    /^(home|ana\s*sayfa|tv8\s*hd|atv\s*hd|kanal\s*d\s*hd|show\s*tv\s*hd|star\s*tv\s*hd|trt\s*1\s*hd|now\s*tv\s*hd|program\s*izle|bölümler|diziler|programlar|videolar)$/i;
-  const programSuffixJunk = /^program\s*izle\s*[–\-—:]\s*/i;
+    /^(home|ana\s*sayfa|kanal\s*d(?:\s*-\s*anasayfa)?|tv8\s*hd|atv\s*hd|a2\s*tv(?:\s*hd)?|kanal\s*d\s*hd|show\s*tv\s*hd|star\s*tv\s*hd|trt\s*1\s*hd|now\s*tv\s*hd|program\s*izle|bölümler|diziler|programlar|videolar)$/i;
+  const clickbaitHeadingRe =
+    /\?$|şimdi ne yapacak|öğrenebilecek mi|kurtulabilecek mi|engel olacak mı|uzak durabilecek|sıyrılabilecek mi|karısını|rehin aldı|büyük sırrı|büyük aşka|adamlarından|tepkisi\b|için tıklayın|neler olacak|şok gelişme|itiraf etti|karşı karşıya/i;
+
+  const siteUrl = (sourceWebsite || "").trim();
+
+  // Rule 1: Canonical Show TV / broadcaster episode URL patterns (/dizi/tum_bolumler/<slug>-sezon-<S>-bolum-<E>-izle)
+  if (siteUrl) {
+    const showEpMatch = siteUrl.match(
+      /\/(?:dizi\/tum_bolumler|diziler)\/([a-z0-9-]+?)-sezon-(\d{1,2})-bolum-(\d{1,4})(?:-izle)?(?:\/|\?|$)/i
+    );
+    if (showEpMatch) {
+      const showTitle = normalizeKnownShowPhrasing(formatTrSlugWords(showEpMatch[1]));
+      const sNum = parseInt(showEpMatch[2], 10);
+      const eNum = parseInt(showEpMatch[3], 10);
+      const foldedFb = foldTrForMatch(cleanFallback);
+      const foldedShow = foldTrForMatch(showTitle);
+      if (
+        showTitle.length >= 2 &&
+        (!cleanFallback ||
+          isUrlFallback ||
+          clickbaitHeadingRe.test(cleanFallback) ||
+          (foldedShow.length >= 4 && !foldedFb.includes(foldedShow)))
+      ) {
+        return `${showTitle} ${sNum}. Sezon ${eNum}. Bölüm`;
+      }
+    }
+
+    // Rule 2: Kanal D / Star TV / NOW / TRT1 episode URL patterns (/bolumler/<S>-sezon-<E>-bolum or /<slug>/<E>-bolum)
+    const trEpSlugMatch = siteUrl.match(
+      /\/([a-z0-9-]+?)(?:-(\d{1,2})-sezon)?-(\d{1,4})-bolum(?:-izle|-hd)?(?:[./?]|$)/i
+    );
+    if (
+      trEpSlugMatch &&
+      (!cleanFallback || isUrlFallback || clickbaitHeadingRe.test(cleanFallback) || genericHeadings.test(cleanFallback))
+    ) {
+      const showTitle = normalizeKnownShowPhrasing(formatTrSlugWords(trEpSlugMatch[1]));
+      const sNum = trEpSlugMatch[2] ? parseInt(trEpSlugMatch[2], 10) : 1;
+      const eNum = parseInt(trEpSlugMatch[3], 10);
+      if (showTitle.length >= 2 && !/^(bolum|sezon|izle|tum)$/i.test(showTitle)) {
+        return `${showTitle} ${sNum}. Sezon ${eNum}. Bölüm`;
+      }
+    }
+  }
 
   const trySlug = (rawUrl?: string | null): string | null => {
     if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
@@ -191,6 +398,7 @@ export function deriveTitleFromSlugUrl(sourceWebsite?: string | null, fallbackTi
         "dizi-izle",
         "filmler",
         "film",
+        "filmlerss",
         "video",
         "bolumler",
         "tanitim",
@@ -198,53 +406,16 @@ export function deriveTitleFromSlugUrl(sourceWebsite?: string | null, fallbackTi
         "tum-bolumler",
         "tum_bolumler",
       ]);
-      // Drop pure numeric IDs at end (e.g. /1534) or .htm suffixes
       const meaningful = segments
         .map((s) => s.replace(/-video\.html?$/i, "").replace(/\.html?$/i, ""))
         .filter((s) => s && !/^\d+$/.test(s) && !stopSlugs.has(s.toLowerCase()));
       if (meaningful.length === 0) return null;
 
       let chosen = meaningful[meaningful.length - 1];
-      // If last segment is very generic like "son-bolum" or "1-bolum", prefer combining with previous slug
       if (meaningful.length >= 2 && /^(?:\d+-?bolum|son-bolum|sezon-\d+)$/i.test(chosen)) {
         chosen = `${meaningful[meaningful.length - 2]} ${chosen}`;
       }
-      const words = chosen
-        .replace(/[-_]+/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .split(" ")
-        .filter(Boolean)
-        .map((w) => {
-          const low = w.toLowerCase();
-          if (/^\d+$/.test(low)) return low;
-          const trMap: Record<string, string> = {
-            guldur: "Güldür",
-            turkiye: "Türkiye",
-            cok: "Çok",
-            guzel: "Güzel",
-            konusanlar: "Konuşanlar",
-            misin: "Misiniz",
-            var: "Var",
-            yok: "Yok",
-            muge: "Müge",
-            anli: "Anlı",
-            esra: "Esra",
-            erolda: "Erol'da",
-            hatipoglu: "Hatipoğlu",
-            milyoner: "Milyoner",
-            bolum: "Bölüm",
-            bolumu: "Bölümü",
-            sezon: "Sezon",
-            kismetse: "Kısmetse",
-            sarki: "Şarkı",
-            yil: "Yıl",
-            son: "Son",
-          };
-          if (trMap[low]) return trMap[low];
-          return w.charAt(0).toUpperCase() + w.slice(1);
-        });
-      const candidate = words.join(" ").trim();
+      const candidate = normalizeKnownShowPhrasing(formatTrSlugWords(chosen));
       if (candidate.length >= 3 && !genericHeadings.test(candidate)) {
         return candidate;
       }
@@ -252,13 +423,34 @@ export function deriveTitleFromSlugUrl(sourceWebsite?: string | null, fallbackTi
     return null;
   };
 
-  if (cleanFallback && !isUrlFallback && !genericHeadings.test(cleanFallback)) {
-    const stripped = cleanFallback
-      .replace(programSuffixJunk, "")
-      .replace(/\s+son\s*bölüm\s*tek\s*parça\s*izle.*$/i, "")
-      .replace(/\s*\|\s*(tv8|atv|kanal\s*d|show\s*tv|star\s*tv|trt\s*1|now).*$/i, "")
+  if (cleanFallback && !isUrlFallback && !genericHeadings.test(cleanFallback) && !clickbaitHeadingRe.test(cleanFallback)) {
+    let stripped = cleanFallback
+      .replace(/\s+\d+\s+[A-ZÇĞIÖŞÜa-zçğıöşü0-9\s]{2,40}?\s+Son\s+(?:İzle\s+)?atv$/i, (m) => {
+        const num = m.match(/(\d+)/)?.[1];
+        return num ? ` ${num}. Bölüm` : "";
+      })
       .replace(/\s+son(\s+bölüm)?$/i, "")
+      .replace(/(\d+)\.\s*[Ss]ezon\b/g, "$1. Sezon")
+      .replace(/(\d+)\.\s*[Bb][oö]l[uü]m\b/g, "$1. Bölüm")
+      // Fix missing space before number like "Klasik Eserler2. Bölüm" or "Azmin Hikâyesi3. Bölüm"
+      .replace(/([a-zçğıöşüâîû])(\d{1,3}\.\s*(?:Sezon|Bölüm))/gi, "$1 $2")
+      .replace(/\s+/g, " ")
       .trim();
+
+    // If URL is a numbered multi-episode path on InFilmizle/etc. (e.g. .../1-sezon-s/3/ or .../2/), append Episode N cleanly
+    if (siteUrl && !/\b\d+\.?\s*b[oö]l[uü]m\b/i.test(stripped)) {
+      const multiEpMatch = siteUrl.match(/\/(?:[a-z0-9-]+(?:-sezon[^/]*)?)\/(\d{1,3})\/?$/i);
+      const isSeasonPath = /sezon|dizi|series|jasmine/i.test(`${stripped} ${siteUrl}`);
+      if (multiEpMatch && isSeasonPath) {
+        const epNum = parseInt(multiEpMatch[1], 10);
+        if (epNum >= 1 && epNum <= 250) {
+          stripped = `${stripped} ${epNum}. Bölüm`;
+        }
+      } else if (/sezon(?:-s)?\/?$/i.test(siteUrl) && /\d+\.\s*Sezon/i.test(stripped)) {
+        stripped = `${stripped} 1. Bölüm`;
+      }
+    }
+
     if (stripped.length >= 3 && !genericHeadings.test(stripped)) {
       return stripped;
     }
@@ -268,10 +460,7 @@ export function deriveTitleFromSlugUrl(sourceWebsite?: string | null, fallbackTi
   if (fromSlug) return fromSlug;
 
   if (cleanFallback) {
-    return cleanFallback
-      .replace(programSuffixJunk, "")
-      .replace(/\s+son$/i, "")
-      .trim();
+    return cleanFallback.replace(/\s+son$/i, "").trim();
   }
   return "Bilinmeyen";
 }
@@ -340,10 +529,10 @@ export function isYesilcamMovie(item: StreamClassifyInput): boolean {
   const combined = `${title} ${cat}`;
 
   if (WORLD_CLASSICS_PATTERN.test(combined)) return false;
-  // Modern movies (1990+) belong strictly to Türk Sinema Filmleri, never Yeşilçam
+  // Modern movies (1991+) belong strictly to Türk Sinema Filmleri, never Yeşilçam
   if (
     MODERN_REMAKE_EXCLUSION_PATTERN.test(title) ||
-    (item.release_year && item.release_year >= 1990) ||
+    (item.release_year && item.release_year >= 1991) ||
     /türk sineması|turk sinemasi/i.test(cat)
   ) {
     return false;
@@ -411,23 +600,130 @@ export function detectPlatformBrand(
   streamUrl?: string | null,
   source?: string | null,
   sourceWebsite?: string | null,
-  category?: string | null
+  category?: string | null,
+  mediaType?: string | null
 ): string | null {
+  const cleanTitleStr = (title || "").trim().toLowerCase();
+  if (!cleanTitleStr || cleanTitleStr === "bilinmeyen") return null;
+
   const combined = `${title || ""} ${category || ""} ${source || ""} ${sourceWebsite || ""} ${streamUrl || ""}`.toLowerCase();
-  if (/netflix|nflx|stranger\s*things|wednesday|squid\s*game|tyson\s*fury|\/platform\/netflix/i.test(combined)) return "Netflix";
-  if (/\btod\b|todtv|digiturk|bein\s*(connect|sports|movies|series|originals)?|beinconnect|mobland|\bsorgu\b|\/platform\/tod/i.test(combined)) return "TOD / beIN";
-  if (/d-smart|dsmart|dsmartgo|\/platform\/d-smart/i.test(combined)) return "D-Smart Go";
-  if (/disney\s*\+|disneyplus|\/platform\/disney/i.test(combined)) return "Disney+";
-  if (/prime\s*video|amazon\s*prime|rings\s*of\s*power|güç\s*yüzükleri|blade\s*runner\s*2099|reacher|the\s*boys|\/platform\/amazon-prime/i.test(combined)) return "Prime Video";
-  if (/\bhbo\b|hbo\s*max|\bmax\s+orijinal|house\s*of\s*the\s*dragon|the\s*last\s*of\s*us|euphoria|\/platform\/hbo/i.test(combined)) return "Max / HBO";
-  if (/\bgain\b|gain\.tv|\/platform\/gain/i.test(combined)) return "Gain";
-  if (/blutv|\/platform\/blutv/i.test(combined)) return "BluTV";
-  if (/exxen|\/platform\/exxen/i.test(combined)) return "Exxen";
-  if (/apple\s*tv\s*\+|appletv|severance|silo|ted\s*lasso|\/platform\/apple-tv/i.test(combined)) return "Apple TV+";
-  if (/tv\s*\+|tvplus\.com\.tr|turkcell|\/platform\/tv-plus/i.test(combined)) return "Turkcell TV+";
-  if (/puhutv|\/platform\/puhutv/i.test(combined)) return "PuhuTV";
-  if (/\btabii\b|tabii\.com|\/platform\/tabii/i.test(combined)) return "Tabii";
-  if (/\b(trt\s*1|atv|kanal\s*d|show\s*tv|star\s*tv|now\s*tv|tv8|ddizi|trtizle)\b/i.test(combined)) return "Ulusal TV";
+
+  // Never assign streaming VOD platform tags to raw GitHub/IPTV playlist filenames
+  if (/github\.com|iptv-org/i.test(`${source || ""} ${sourceWebsite || ""}`) && /\.m3u8?/i.test(cleanTitleStr)) {
+    return null;
+  }
+
+  // Live TV / News / Radio items should only match explicit platform brands, never VOD show-title heuristics
+  const isNonVodChannel = mediaType === "live_tv" || mediaType === "news" || mediaType === "radio";
+
+  // Guard against South American / Greek / promotional banner live TV false positives (TV+ Chincha, Oromar TV+, NTV+, Banner TV)
+  const isLatinOrForeignLiveTvFalsePositive = /\b(chincha|oromar|ntv\+|ecuador|peru|chile|redebrasil|epsilontv|pluto\s*tv|samsung\s*tv\+|banner\s*tv)\b/i.test(
+    combined
+  );
+
+  if (
+    /\bnetflix\b|\bnflx\b|\/platform\/netflix|\/netflix\//i.test(combined) ||
+    (!isNonVodChannel &&
+      /stranger\s*things|wednesday|squid\s*game|tyson\s*fury|la\s*casa\s*de\s*papel|money\s*heist|the\s*witcher|bridgerton|cobra\s*kai|black\s*mirror|narcos|arcane|3\s*body\s*problem|one\s*piece\s*(?:2023|live)|queen['’]?s\s*gambit|brooklyn\s*nine|\bdark\b.*\b(?:sezon|bolum|bölüm)|unspeakable\s*sins|lucifer\b|ozark\b|peaky\s*blinders|lupin\b|the\s*sandman|ataturk\s*1881|er[şs]an\s*kuneri|k[üu]bra|zeytin\s*a[ğg]ac[ıi]|terzi|kul[üu]p|şahmaran|sahmaran|bir\s*başkad[ıi]r|kimler\s*geldi\s*kimler\s*geçti|mezarl[ıi]k|ka[ğg][ıi]ttan\s*hayatlar|kagittan\s*hayatlar|yar[ıi]na\s*tek\s*bilet|azizler\b|beni\s*[çc]ok\s*sev|ge[çc]en\s*yaz|a[şs]k[ıi]n\s*k[ıi]yameti|a[şs][ıi]klar\s*bayram[ıi]|babam[ıi]n\s*keman[ıi]|[öo]zel\s*ders|yolun\s*a[çc][ıi]k\s*olsun|sen\s*hi[çc]\s*ate[şs]\s*b[oö]ce[ğg]i/i.test(
+        combined
+      ))
+  ) {
+    return "Netflix";
+  }
+  if (
+    /\btod\b|todtv|tod\s*\/\s*bein|digiturk|bein\s*(connect|sports|movies|series|originals)?|beinconnect|\/platform\/tod/i.test(combined) ||
+    (!isNonVodChannel && /mobland|\bsorgu\b|hayaller\s*ve\s*hayatlar|var\s*bunlar|erkek\s*sever|a[şs]k\s*kumard[ıi]r|zaman\s*a[şs][ıi]m[ıi]|[çc]i[çc]ek[çc]i\s*k[ıi]z/i.test(combined))
+  ) {
+    return "TOD / beIN";
+  }
+  if (/d-smart|dsmart|dsmartgo|\/platform\/d-smart|d-smart\s*go|moviesmart|dizismart|spor\s*smart/i.test(combined)) {
+    return "D-Smart Go";
+  }
+  if (
+    /disney\s*\+|disneyplus|\/platform\/disney|\/disney\//i.test(combined) ||
+    (!isNonVodChannel &&
+      /the\s*mandalorian|mandalorian|andor\b|obi-?wan|ahsoka|the\s*bear|shogun|shōgun|loki\b|moon\s*knight|wandavision|tantara\b|kaçış|kacis|aktris|dünyayla\s*benim\s*aramda|atatürk\s*1881|ben\s*gri|recep\s*ivedik\s*7|alice\s*m[üu]zikali/i.test(
+        combined
+      ))
+  ) {
+    return "Disney+";
+  }
+  if (
+    /prime\s*video|amazon\s*prime|\/platform\/amazon-prime|\/prime-video\//i.test(combined) ||
+    (!isNonVodChannel &&
+      /rings\s*of\s*power|güç\s*yüzükleri|blade\s*runner\s*2099|off\s*campus|reacher\b|the\s*boys|fallout\b|jack\s*ryan|invincible|mr\.?\s*&\s*mrs\.?\s*smith|gen\s*v|bihter|rüyanda\s*görürsün|aşk\s*mevsimi|di[ğg]er\s*zoey/i.test(
+        combined
+      ))
+  ) {
+    return "Prime Video";
+  }
+  if (
+    /\bhbo\b|hbo\s*max|\bmax\s+orijinal|\/platform\/hbo/i.test(combined) ||
+    (!isNonVodChannel &&
+      /house\s*of\s*the\s*dragon|the\s*last\s*of\s*us|euphoria|the\s*penguin|succession|white\s*lotus|true\s*detective|game\s*of\s*thrones|chernobyl|jasmine\s*\(?2025\)?\s*hbo/i.test(
+        combined
+      ))
+  ) {
+    return "Max / HBO";
+  }
+  if (
+    /\bgain\b|gain\.tv|\/platform\/gain/i.test(combined) ||
+    (!isNonVodChannel &&
+      /mahsun\s*j\b|ayak\s*işleri|ayak\s*isleri|şahsiyet\s*2|sahsiyet|ru\b.*gain|10\s*bin\s*ad[ıi]m|do[ğg]u\s+(?:\d+\.?\s*sezon|gain|demirkol|\(202)|mevzular\s*a[çc][ıi]k\s*mikrofon|hezeyanlar/i.test(
+        combined
+      ))
+  ) {
+    return "Gain";
+  }
+  if (
+    /blutv|\/platform\/blutv|\/blutv\//i.test(combined) ||
+    (!isNonVodChannel &&
+      /prens\b|magarsus|sayg[ıi]\b|yeşilçam\s*2021|bozk[ıi]r|ilk\s*ve\s*son|çekiç\s*ve\s*gül|behzat\s*ç|sıfır\s*bir|soka[ğg][ıi]n\s*çocuklar[ıi]/i.test(
+        combined
+      ))
+  ) {
+    return "BluTV";
+  }
+  if (
+    /exxen|\/platform\/exxen|\/exxen\//i.test(combined) ||
+    (!isNonVodChannel &&
+      /\bgibi\b|leyla\s*ile\s*mecnun\s*\(?202|konu[şs]anlar|sadece\s*arkada[şs][ıi]z|tolgshow\s*filtresiz|vahşi\s*şeyler|ola[ğg]an\s*şüpheliler|hükümsüz|ilginç\s*baz[ıi]\s*olaylar/i.test(
+        combined
+      ))
+  ) {
+    return "Exxen";
+  }
+  if (
+    /apple\s*tv\s*\+|appletv|\/platform\/apple-tv/i.test(combined) ||
+    (!isNonVodChannel &&
+      /severance|silo\b|ted\s*lasso|bad\s*monkey|\bstick\b.*\b(?:sezon|bolum|bölüm)|foundation\b|for\s*all\s*mankind|the\s*morning\s*show|presumed\s*innocent|slow\s*horses|dark\s*matter|monarch|hijack\b|shrinking|pachinko|masters\s*of\s*the\s*air|killers\s*of\s*the\s*flower\s*moon|napoleon|your\s*friends\s*(?:&|and)\s*neighbors|the\s*studio\b/i.test(
+        combined
+      ))
+  ) {
+    return "Apple TV+";
+  }
+  if (
+    !isLatinOrForeignLiveTvFalsePositive &&
+    (/tvplus\.com\.tr|turkcell\s*tv\s*\+|\/platform\/tv-plus|tv\+\s*orijinal/i.test(combined) ||
+      (/turkcell/i.test(combined) && /\btv\s*\+/i.test(combined)))
+  ) {
+    return "Turkcell TV+";
+  }
+  if (/puhutv|\/platform\/puhutv|fi\b.*puhu|dip\b.*puhu/i.test(combined)) {
+    return "PuhuTV";
+  }
+  if (
+    /\btabii\b|tabii\.com|\/platform\/tabii/i.test(combined) ||
+    (!isNonVodChannel &&
+      /gassal|mevlana\s*celaleddin|hür\b|kızılelma:\s*bir\s*fetih|altay\b.*tabii|modern\s*doğu\s*masalları|dayı\s*şov/i.test(
+        combined
+      ))
+  ) {
+    return "Tabii";
+  }
+  if (/\b(trt\s*1|atv|kanal\s*d|show\s*tv|star\s*tv|now\s*tv|tv8|ddizi|trtizle)\b/i.test(combined)) {
+    return "Ulusal TV";
+  }
   return null;
 }
 
@@ -451,6 +747,10 @@ export function computeOriginScope(item: StreamClassifyInput): OriginScope {
   if (isTvOrComedyProgram(item) || isYesilcamMovie(item) || isTurkishCinemaMovie(item)) return "yerli";
   const type = (item.type || "").toLowerCase();
   if (type === "series" && !isForeignOrPlatformSeries(item)) return "yerli";
+  if (type === "movie") {
+    const portalText = `${item.source || ""} ${item.source_website || ""}`;
+    if (MULTI_REGION_PORTAL_PATTERN.test(portalText)) return "yabanci";
+  }
   if (type === "news" || type === "live_tv" || type === "radio") {
     return (item.geo_country || "").toUpperCase() === "TR" || !item.geo_country ? "yerli" : "yabanci";
   }
@@ -520,12 +820,14 @@ export function detectVodAudioLanguage(
   const combined = `${title || ""} ${category || ""} ${source || ""} ${sourceWebsite || ""} ${streamUrl || ""} ${variantsText}`.toLowerCase();
 
   if (
-    /türkçe\s*dublaj|turkce\s*dublaj|tr\s*dublaj|\bdublaj\b|turkce-dublaj|tur~audio/i.test(combined)
+    /türkçe\s*dublaj|turkce\s*dublaj|tr[-\s_]*dublaj|dublaj[-\s_]*(?:izle|hd)|\bdublaj\b|turkce-dublaj|tur~audio|"language"\s*:\s*"(?:tr|tur|trk)"|"name"\s*:\s*"(?:türkçe|turkce|turkish)"/i.test(
+      combined
+    )
   ) {
     return "dublaj";
   }
   if (
-    /türkçe\s*altyaz[ıi]l[ıi]|turkce\s*altyaz[ıi]l[ıi]|tr\s*altyaz[ıi]|\baltyaz[ıi]l[ıi]?\b|turkce-altyazi|eng~audio/i.test(
+    /türkçe\s*altyaz[ıi]l[ıi]|turkce\s*altyaz[ıi]l[ıi]|tr[-\s_]*altyaz[ıi]|altyaz[ıi]l[ıi][-\s_]*(?:izle|hd)|\baltyaz[ıi]l[ıi]?\b|turkce-altyazi|altyazi|eng~audio|\bsubtitles?\b.*\b(tr|tur|türkçe)\b/i.test(
       combined
     )
   ) {
@@ -534,7 +836,7 @@ export function detectVodAudioLanguage(
 
   const isTurkish =
     isTurkishCinemaMovie({ title, category, source, source_website: sourceWebsite, stream_url: streamUrl, type: "movie" }) ||
-    /yerli\s*dizi|yerli\s*film|türk\s*dizisi|yeşilçam|yesilcam|trdiziizle|ddizi|puhutv|kanald|showtv|startv|trt1|trtizle|atv\.com\.tr|tv8\.com\.tr|nowtv|teşkilat|teskilat|masterchef|survivor\s*20|kızılcık|kuruluş|eşref\s*rüya|uzak\s*şehir|sahipsizler|gönül\s*dağı|kızıl\s*goncalar|masumlar\s*apartmanı|recep\s*ivedik/i.test(
+    /yerli\s*dizi|yerli\s*film|türk\s*dizisi|yeşilçam|yesilcam|trdiziizle|ddizi|puhutv|kanald|showtv|startv|trt1|trtizle|atv\.com\.tr|tv8\.com\.tr|nowtv|teşkilat|teskilat|masterchef|survivor\s*20|kızılcık|kuruluş|eşref\s*rüya|uzak\s*şehir|sahipsizler|gönül\s*dağı|kızıl\s*goncalar|masumlar\s*apartmanı|recep\s*ivedik|deniz\s*yıldızı|sevdan\s*bir\s*ateş|muhtemel\s*aşk/i.test(
       combined
     );
 
@@ -711,7 +1013,15 @@ export const TV_PROGRAM_SQL_CONDITION = `
     OR lower(title) LIKE '%3''te 3%'
     OR lower(title) LIKE '%didem arslan%'
     OR lower(title) LIKE '%neler oluyor hayatta%'
+    OR lower(title) LIKE '%apartmanlar yarışıyor%'
+    OR lower(title) LIKE '%apartmanlar yarisiyor%'
+    OR lower(title) LIKE '%lezzet düşkünleri%'
+    OR lower(title) LIKE '%lezzet duskunler%'
+    OR lower(title) LIKE '%temizlik benim işim%'
+    OR lower(title) LIKE '%temizlik benim isim%'
+    OR lower(title) LIKE '%eser yenenler%'
     OR lower(title) LIKE '%program izle%'
+    OR lower(title) LIKE '%programı izle%'
   )
 `;
 
@@ -719,6 +1029,19 @@ export const PURE_TV_PROGRAMS_SQL_CONDITION = `
   status = 'active'
   AND (${TV_PROGRAM_SQL_CONDITION})
   AND NOT (${PURE_NEWS_SQL_CONDITION.replace(/status = 'active'\s+AND/i, "")})
+  AND lower(coalesce(source_website, '')) NOT IN (
+    'https://www.kanald.com.tr/', 'https://www.kanald.com.tr',
+    'http://www.kanald.com.tr/', 'http://www.kanald.com.tr',
+    'https://www.kanald.com.tr/anasayfa', 'https://kanald.com.tr/'
+  )
+  AND lower(trim(title)) NOT IN ('kanal d', 'kanal d - anasayfa', 'kanal d anasayfa', 'bilinmeyen')
+  AND lower(coalesce(resolution, '')) NOT IN ('608x1080', '720x1280', '406x720', '576x1024', '480x854', '360x640', '540x960', '1080x1920')
+  AND lower(stream_url) NOT LIKE '%608x1080%'
+  AND lower(stream_url) NOT LIKE '%720x1280%'
+  AND lower(stream_url) NOT LIKE '%406x720%'
+  AND lower(stream_url) NOT LIKE '%576x1024%'
+  AND lower(stream_url) NOT LIKE '%tntkisa%'
+  AND lower(stream_url) NOT LIKE '%manset%'
 `;
 
 export const TURKISH_PLATFORM_SQL_CONDITION = `
@@ -781,6 +1104,21 @@ export const PURE_VOD_SQL_CONDITION = `
   AND lower(stream_url) NOT LIKE '%/audio/%'
   AND lower(stream_url) NOT LIKE '%~audio.txt%'
   AND lower(stream_url) NOT LIKE '%/mp4a/%'
+  AND lower(coalesce(source_website, '')) NOT IN (
+    'https://www.kanald.com.tr/', 'https://www.kanald.com.tr',
+    'http://www.kanald.com.tr/', 'http://www.kanald.com.tr',
+    'https://www.kanald.com.tr/anasayfa', 'https://kanald.com.tr/'
+  )
+  AND lower(trim(title)) NOT IN ('kanal d', 'kanal d - anasayfa', 'kanal d anasayfa', 'bilinmeyen')
+  AND lower(coalesce(resolution, '')) NOT IN ('608x1080', '720x1280', '406x720', '576x1024', '480x854', '360x640', '540x960', '1080x1920')
+  AND lower(stream_url) NOT LIKE '%608x1080%'
+  AND lower(stream_url) NOT LIKE '%720x1280%'
+  AND lower(stream_url) NOT LIKE '%406x720%'
+  AND lower(stream_url) NOT LIKE '%576x1024%'
+  AND lower(stream_url) NOT LIKE '%480x854%'
+  AND lower(stream_url) NOT LIKE '%360x640%'
+  AND lower(stream_url) NOT LIKE '%540x960%'
+  AND lower(stream_url) NOT LIKE '%1080x1920%'
   AND NOT (
     lower(title) LIKE '%filmbox%'
     OR lower(title) LIKE '%supersat%'
@@ -797,9 +1135,11 @@ export const PURE_VOD_SQL_CONDITION = `
     OR lower(title) LIKE '%tanıtım%' OR lower(title) LIKE '%tanitim%' OR lower(title) LIKE '%teaser%'
     OR lower(title) LIKE '%trailer%' OR lower(title) LIKE '%short%' OR lower(title) LIKE '%klip%'
     OR lower(title) LIKE '%önizleme%' OR lower(title) LIKE '%promo%' OR lower(title) LIKE '%sahne%'
+    OR lower(title) LIKE '%manşet%' OR lower(title) LIKE '%manset%'
     OR lower(stream_url) LIKE '%fragman%' OR lower(stream_url) LIKE '%short%' OR lower(stream_url) LIKE '%kisa%'
     OR lower(stream_url) LIKE '%preview%' OR lower(stream_url) LIKE '%trailer%' OR lower(stream_url) LIKE '%teaser%'
     OR lower(stream_url) LIKE '%ozet%' OR lower(stream_url) LIKE '%promo%' OR lower(stream_url) LIKE '%tntkisa%'
+    OR lower(stream_url) LIKE '%manset%'
   )
 `;
 
@@ -818,7 +1158,7 @@ export const YESILCAM_SQL_CONDITION = `
       lower(coalesce(category, '')) NOT LIKE '%türk sineması%'
       AND lower(coalesce(category, '')) NOT LIKE '%turk sinemasi%'
       AND coalesce(category, '') NOT LIKE '%TÜRK SİNEMASI%'
-      AND (release_year IS NULL OR release_year < 1990)
+      AND (release_year IS NULL OR release_year <= 1990)
       AND (
         lower(title) LIKE '%kemal sunal%'
         OR lower(title) LIKE '%cüneyt arkın%'
@@ -903,6 +1243,18 @@ export const TURK_SINEMA_SQL_CONDITION = `
     OR lower(title) LIKE '%kolpaçino%'
     OR lower(title) LIKE '%recep ivedik%'
     OR title LIKE '%Recep İvedik%'
+    OR lower(title) LIKE '%siccin%'
+    OR lower(title) LIKE '%dabbe%'
+    OR lower(title) LIKE '%kutsal damacana%'
+    OR lower(title) LIKE '%aile arasında%'
+    OR lower(title) LIKE '%ölümlü dünya%'
+    OR lower(title) LIKE '%eyvah eyvah%'
+    OR lower(title) LIKE '%düğün dernek%'
+    OR lower(title) LIKE '%deliha%'
+    OR lower(title) LIKE '%lohusa%'
+    OR lower(title) LIKE '%son yemek%'
+    OR lower(title) LIKE '%çatlı%'
+    OR lower(title) LIKE '%şeytan çocuk%'
     OR lower(title) LIKE '%çakallarla dans%'
     OR lower(title) LIKE '%organize işler%'
     OR lower(title) LIKE '%vizontele%'

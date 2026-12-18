@@ -16,12 +16,14 @@ import { runAiMaintenanceAgent } from "./ai-agent.server";
 import { syncEpg } from "./epg.server";
 import { runForumCrawler } from "./forum-crawler.server";
 import { runAutonomousTvBroAgent } from "./tvbro-agent.server";
+import { backfillMissingVodPosters } from "./poster-resolver.server";
 
 export interface SchedulerIntervals {
   idleSleepMinMs: number;
   idleSleepMaxMs: number;
   busyDelayMs: number;
   vodWorkerMs: number;
+  posterBackfillMs: number;
   pendingVerifyMs: number;
   healthCheckMs: number;
   discoverMs: number;
@@ -379,19 +381,28 @@ export function getConfiguredIntervals(overrides: Partial<SchedulerIntervals> = 
   };
   const vodCfg = getAutonomousVodConfig();
   let adaptivePendingMs = 2 * 60_000;
+  let adaptiveVodWorkerMs = vodCfg.vodWorkerIntervalSec * 1000;
   try {
-    const pendingRow = getRawDb()
+    const db = getRawDb();
+    const pendingRow = db
       .prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'pending'")
       .get() as { c: number } | undefined;
-    if (Number(pendingRow?.c || 0) > 20) {
-      adaptivePendingMs = 25_000;
+    if (Number(pendingRow?.c || 0) > 10) {
+      adaptivePendingMs = 20_000;
+    }
+    const vodBacklogRow = db
+      .prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'")
+      .get() as { c: number } | undefined;
+    if (Number(vodBacklogRow?.c || 0) > 30) {
+      adaptiveVodWorkerMs = Math.min(adaptiveVodWorkerMs, 15_000);
     }
   } catch {}
   return {
     idleSleepMinMs: overrides.idleSleepMinMs ?? numEnv("SCHED_IDLE_MIN_MS", 30_000),
     idleSleepMaxMs: overrides.idleSleepMaxMs ?? numEnv("SCHED_IDLE_MAX_MS", 60_000),
     busyDelayMs: overrides.busyDelayMs ?? 500,
-    vodWorkerMs: overrides.vodWorkerMs ?? numEnv("SCHED_VOD_WORKER_MS", vodCfg.vodWorkerIntervalSec * 1000),
+    vodWorkerMs: overrides.vodWorkerMs ?? numEnv("SCHED_VOD_WORKER_MS", adaptiveVodWorkerMs),
+    posterBackfillMs: overrides.posterBackfillMs ?? numEnv("SCHED_POSTER_BACKFILL_MS", 2 * 60_000),
     pendingVerifyMs: overrides.pendingVerifyMs ?? numEnv("SCHED_PENDING_VERIFY_MS", adaptivePendingMs),
     healthCheckMs: overrides.healthCheckMs ?? numEnv("SCHED_HEALTH_MS", 5 * 60_000),
     discoverMs: overrides.discoverMs ?? numEnv("SCHED_DISCOVER_MS", 20 * 60_000),
@@ -645,10 +656,26 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
     };
 
     if (vodCfg.enabled) {
-      if (due("vod_worker", intervals.vodWorkerMs, 15_000)) {
-        void runExclusive("vod_worker", () => runVodWorker(vodCfg.workerBatchSize));
+      if (due("vod_worker", intervals.vodWorkerMs, 35_000)) {
+        void runExclusive("vod_worker", async () => {
+          try {
+            const staleCutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+            getRawDb()
+              .prepare(
+                `UPDATE crawl_jobs SET status = 'queued', locked_at = NULL WHERE status = 'running' AND (locked_at IS NULL OR locked_at < ?)`
+              )
+              .run(staleCutoff);
+            const qCount = Number(
+              (getRawDb().prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number } | undefined)?.c || 0
+            );
+            const dynBatch = qCount > 100 ? Math.max(vodCfg.workerBatchSize, 20) : vodCfg.workerBatchSize;
+            return await runVodWorker(dynBatch);
+          } catch {
+            return await runVodWorker(vodCfg.workerBatchSize);
+          }
+        });
       }
-      if (due("vod_crawler", intervals.vodCrawlerMs, 45_000)) {
+      if (due("vod_crawler", intervals.vodCrawlerMs, 3 * 60_000)) {
         void runExclusive("vod_crawler", () =>
           runFullAutonomousVodCycle({
             source: "scheduler",
@@ -660,16 +687,19 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
       }
     }
 
-    if (due("pending_verify", intervals.pendingVerifyMs, 20_000)) {
+    if (due("poster_backfill", intervals.posterBackfillMs, 90_000)) {
+      void runExclusive("poster_backfill", () => backfillMissingVodPosters(30));
+    }
+    if (due("pending_verify", intervals.pendingVerifyMs, 50_000)) {
       void runExclusive("pending_verify", () => runPendingVerification());
     }
-    if (due("forum_crawler", intervals.forumCrawlerMs, 35_000)) {
+    if (due("forum_crawler", intervals.forumCrawlerMs, 2 * 60_000)) {
       void runExclusive("forum_crawler", () => runForumCrawler({ maxSites: 3 }));
     }
-    if (due("tvbro_agent", intervals.tvBroAgentMs, 50_000)) {
+    if (due("tvbro_agent", intervals.tvBroAgentMs, 4 * 60_000)) {
       void runExclusive("tvbro_agent", () => runAutonomousTvBroAgent({ maxTargets: 2 }));
     }
-    if (due("health", intervals.healthCheckMs, 20_000)) {
+    if (due("health", intervals.healthCheckMs, 70_000)) {
       void runExclusive("health", async () => {
         const summary = await runHealthCheck();
         if (summary.quarantined > 0 || summary.killed > 0 || summary.restored > 0) {
@@ -679,16 +709,16 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
         }
       });
     }
-    if (due("discover", intervals.discoverMs, 3 * 60_000)) {
+    if (due("discover", intervals.discoverMs, 5 * 60_000)) {
       void runExclusive("discover", () => runDiscovery({ manual: false }));
     }
-    if (due("ai_agent", intervals.aiAgentMs, 35_000)) {
+    if (due("ai_agent", intervals.aiAgentMs, 2.5 * 60_000)) {
       void runExclusive("ai_agent", () => runAiMaintenanceAgent());
     }
-    if (due("epg", intervals.epgSyncMs, 25_000)) {
+    if (due("epg", intervals.epgSyncMs, 110_000)) {
       void runExclusive("epg", () => syncEpg());
     }
-    if (due("backup", intervals.backupMs, 30_000)) {
+    if (due("backup", intervals.backupMs, 3.5 * 60_000)) {
       const existingBackups = listDatabaseBackups();
       const latestMs = existingBackups[0]?.createdAt ? Date.parse(existingBackups[0].createdAt) : 0;
       if (!latestMs || now - latestMs >= intervals.backupMs) {

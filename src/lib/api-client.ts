@@ -3,6 +3,7 @@ import {
   browserRequestQueue,
   browserCache,
   invalidateApiCache,
+  isClientRateLimited,
 } from "./client-cache-queue";
 
 export interface ScrapingSkillItem {
@@ -208,32 +209,14 @@ export const api = {
   },
 
   prefetchConsoleTabs() {
-    void cachedJsonFetch("/api/console/vod/overview", {
-      ttlMs: 20000,
-      staleTtlMs: 60000,
-      priority: "low",
-    }).catch(() => {});
-    void cachedJsonFetch("/api/console/vod/streams?cinemaGroup=non_turkish&limit=500", {
-      ttlMs: 20000,
-      staleTtlMs: 60000,
-      priority: "low",
-    }).catch(() => {});
-    void cachedJsonFetch("/api/console/vod/streams?cinemaGroup=yesilcam&limit=500", {
-      ttlMs: 20000,
-      staleTtlMs: 60000,
-      priority: "low",
-    }).catch(() => {});
-    void cachedJsonFetch("/api/console/streams?limit=150", {
-      ttlMs: 15000,
-      staleTtlMs: 45000,
-      priority: "low",
-    }).catch(() => {});
+    // Lazy-loaded on tab click; skip eager multi-query burst on initial mount to prevent gateway 429 rate limits.
+    if (isClientRateLimited()) return;
   },
 
   async getOverview(forceRefresh = false): Promise<OverviewResponse> {
     return cachedJsonFetch<OverviewResponse>("/api/console/overview", {
-      ttlMs: 10000,
-      staleTtlMs: 30000,
+      ttlMs: 20000,
+      staleTtlMs: 60000,
       priority: "high",
       forceRefresh,
       errorMessage: "Genel durum verisi alınamadı",
@@ -396,12 +379,13 @@ export const api = {
     broadcaster?: string;
     seriesScope?: "all" | "foreign" | "turkish" | "platform" | "platform_and_foreign";
     platformBrand?: string;
-    platformGroup?: "all" | "yerli_platforms" | "yabanci_platforms";
+    platformGroup?: "all" | "yerli_platforms" | "yabanci_platforms" | "ulusal_tv";
     originScope?: "all" | "yerli" | "yabanci";
     audioLang?: "all" | "dublaj" | "altyazili" | "yerli" | "orijinal";
     sort?: "quality" | "year_desc" | "year_asc" | "episode_asc" | "latest";
     cinemaGroup?: "yesilcam" | "turk_sinema" | "all_turkish" | "non_turkish";
     quality?: string;
+    releaseYear?: number | string;
     q?: string;
     limit?: number;
     offset?: number;
@@ -419,6 +403,7 @@ export const api = {
     if (params.sort) sp.set("sort", params.sort);
     if (params.cinemaGroup) sp.set("cinemaGroup", params.cinemaGroup);
     if (params.quality) sp.set("quality", params.quality);
+    if (params.releaseYear !== undefined && params.releaseYear !== "") sp.set("releaseYear", String(params.releaseYear));
     if (params.q) sp.set("q", params.q);
     if (params.limit) sp.set("limit", String(params.limit));
     if (params.offset) sp.set("offset", String(params.offset));
@@ -1012,12 +997,12 @@ export const api = {
 
   async getAutonomousStatus(forceRefresh = false): Promise<any> {
     return cachedJsonFetch<any>("/api/console/autonomous/status", {
-      ttlMs: 8000,
+      ttlMs: 15000,
       staleTtlMs: 120000,
       priority: "normal",
       forceRefresh,
-      retries: 4,
-      retryDelayMs: 800,
+      retries: 1,
+      retryDelayMs: 1000,
       fallbackToStaleOnError: true,
       errorMessage: "Otonom motor durumu alınamadı",
     });

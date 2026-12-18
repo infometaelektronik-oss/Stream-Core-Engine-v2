@@ -11,6 +11,7 @@ interface State {
   message: string;
   isQuotaError: boolean;
   isPermissionError: boolean;
+  isModuleLoadError: boolean;
 }
 
 export class ErrorBoundary extends React.Component<Props, State> {
@@ -21,6 +22,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
       message: "",
       isQuotaError: false,
       isPermissionError: false,
+      isModuleLoadError: false,
     };
   }
 
@@ -46,6 +48,11 @@ export class ErrorBoundary extends React.Component<Props, State> {
       isPermissionError:
         lower.includes("permission-denied") ||
         lower.includes("missing or insufficient permissions"),
+      isModuleLoadError:
+        lower.includes("dynamically imported module") ||
+        lower.includes("loading chunk") ||
+        lower.includes("chunkloaderror") ||
+        lower.includes("rate exceeded"),
     };
   }
 
@@ -73,6 +80,8 @@ export class ErrorBoundary extends React.Component<Props, State> {
                   ? "Firestore Kotası Aşıldı"
                   : this.state.isPermissionError
                   ? "Bulut Erişim İzni Gerekli"
+                  : this.state.isModuleLoadError
+                  ? "Modül Bağlantısı Yenileniyor"
                   : "Uygulama Hatası Oluştu"}
               </h1>
               <p className="text-xs text-slate-400">Core Stream Engine · Güvenlik ve Kararlılık Koruması</p>
@@ -84,6 +93,8 @@ export class ErrorBoundary extends React.Component<Props, State> {
               ? "Günlük ücretsiz Firestore okuma/yazma kotanız doldu. Devam etmek için Firebase projenizin faturalandırma ayarlarını yükseltebilir veya yarın kotanın sıfırlanmasını bekleyebilirsiniz."
               : this.state.isPermissionError
               ? "Bu bulut işlemi için doğrulanmış Google oturumu veya yönetici yetkisi gerekiyor."
+              : this.state.isModuleLoadError
+              ? "Sunucu kısa süreli güncellendiği veya ağ bağlantısı kesildiği için modül yüklenemedi. Sayfayı yenileyerek kaldığınız yerden devam edebilirsiniz."
               : "Beklenmedik bir çalışma hatası yakalandı."}
           </p>
 

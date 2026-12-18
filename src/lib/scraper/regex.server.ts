@@ -185,6 +185,82 @@ export function isManifestOrPayloadShort(manifestText?: string, contentLength?: 
   return false;
 }
 
+export function isVerticalDimensions(width: number, height: number): boolean {
+  return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > width;
+}
+
+export function isVerticalVideoUrl(url = ""): boolean {
+  const lower = (url || "").toLowerCase();
+  if (!lower) return false;
+  if (/\/(?:vertical|portrait|reels|shorts)\b/i.test(lower)) return true;
+  if (/(?:^|[/_.-])(?:608x1080|720x1280|406x720|576x1024|480x854|360x640|540x960|1080x1920)(?:[/_.-?]|$)/i.test(lower)) {
+    return true;
+  }
+  const dimMatch = lower.match(/(?:^|[/_.-])(\d{3,4})x(\d{3,4})(?:[/_.-?]|$)/);
+  if (dimMatch) {
+    const w = parseInt(dimMatch[1], 10);
+    const h = parseInt(dimMatch[2], 10);
+    if (isVerticalDimensions(w, h)) return true;
+  }
+  return false;
+}
+
+export function isKanalDHomepageOrShortUrl(url = "", title = ""): boolean {
+  const rawUrl = (url || "").trim();
+  const cleanT = (title || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (cleanT === "kanal d" || cleanT === "kanal d - anasayfa" || cleanT === "kanal d anasayfa") {
+    return true;
+  }
+  if (!rawUrl) return false;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "kanald.com.tr" || host.endsWith(".kanald.com.tr")) {
+      const path = u.pathname.replace(/\/+$/, "");
+      if (!path || path === "/anasayfa" || /^\/(shorts|kesit|manset|ozel-klipler)/i.test(path)) {
+        return true;
+      }
+      if (/^\/embed\/[a-f0-9]{12,}$/i.test(path) && (!cleanT || /^[a-f0-9]{12,}$/i.test(cleanT) || cleanT.startsWith("kanal d"))) {
+        return true;
+      }
+    }
+  } catch {
+    if (/^https?:\/\/(?:www\.)?kanald\.com\.tr\/?$/i.test(rawUrl)) return true;
+  }
+  return false;
+}
+
+export function parseHlsAudioLanguages(manifestText = ""): {
+  hasTurkishAudio: boolean;
+  hasTurkishSubtitles: boolean;
+  audioLanguages: string[];
+} {
+  const audioLanguages: string[] = [];
+  let hasTurkishAudio = false;
+  let hasTurkishSubtitles = false;
+  if (!manifestText || !manifestText.includes("#EXT-X-MEDIA:")) {
+    return { hasTurkishAudio, hasTurkishSubtitles, audioLanguages };
+  }
+  const lines = manifestText.split(/\r?\n/);
+  for (const line of lines) {
+    if (!line.startsWith("#EXT-X-MEDIA:")) continue;
+    const typeM = line.match(/TYPE=([A-Z]+)/i)?.[1]?.toUpperCase();
+    const lang = (line.match(/LANGUAGE="([^"]+)"/i)?.[1] || "").trim().toLowerCase();
+    const name = (line.match(/NAME="([^"]+)"/i)?.[1] || "").trim().toLowerCase();
+    const uri = (line.match(/URI="([^"]+)"/i)?.[1] || "").trim().toLowerCase();
+    const isTurkish =
+      /^(tr|tur|trk)$/i.test(lang) ||
+      /\b(tr|tur|turk|turkish|türkçe|turkce)\b/i.test(`${lang} ${name} ${uri}`);
+    if (typeM === "AUDIO") {
+      if (lang || name) audioLanguages.push(lang || name);
+      if (isTurkish) hasTurkishAudio = true;
+    } else if (typeM === "SUBTITLES") {
+      if (isTurkish) hasTurkishSubtitles = true;
+    }
+  }
+  return { hasTurkishAudio, hasTurkishSubtitles, audioLanguages };
+}
+
 /**
  * Unified 4-Tier Screening Guard
  */
@@ -193,6 +269,8 @@ export function isShortOrTrailer(
   url = "",
   options?: { manifestText?: string; contentLength?: number | null }
 ): boolean {
+  if (isVerticalVideoUrl(url)) return true;
+  if (isKanalDHomepageOrShortUrl(url, title)) return true;
   if (isLexicalShortOrTrailer(title, url)) return true;
   if (isCdnShortOrTrailer(url)) return true;
   if (options && isManifestOrPayloadShort(options.manifestText, options.contentLength)) return true;

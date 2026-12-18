@@ -78,7 +78,7 @@ import {
   YESILCAM_SQL_CONDITION,
   TURK_SINEMA_SQL_CONDITION,
 } from "./turkish-cinema-classifier";
-import { backfillMissingVodPosters } from "./scraper/poster-resolver.server";
+import { backfillMissingVodPosters, resolveAllMissingVodPosters } from "./scraper/poster-resolver.server";
 import {
   getActiveSchedulerStatus,
   updateAutonomousVodConfig,
@@ -89,6 +89,32 @@ import { runForumCrawler } from "./scraper/forum-crawler.server";
 import { runAutonomousTvBroAgent, getTvBroEngineStatus } from "./scraper/tvbro-agent.server";
 
 const execFileAsync = promisify(execFile);
+
+const apiReadCache = new Map<string, { atMs: number; payload: unknown }>();
+const posterProxyCache = new Map<string, { ct: string; buf: Buffer; atMs: number }>();
+
+export function invalidateApiReadCache(): void {
+  apiReadCache.clear();
+}
+
+function getCachedJson<T>(key: string, ttlMs = 10_000, forceRefresh = false): T | null {
+  if (forceRefresh) return null;
+  const hit = apiReadCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.atMs > ttlMs) {
+    apiReadCache.delete(key);
+    return null;
+  }
+  return hit.payload as T;
+}
+
+function setCachedJson(key: string, payload: unknown): void {
+  if (apiReadCache.size > 200) {
+    const oldestKey = apiReadCache.keys().next().value;
+    if (oldestKey) apiReadCache.delete(oldestKey);
+  }
+  apiReadCache.set(key, { atMs: Date.now(), payload });
+}
 
 export function handleCors(req: Request, res: Response, next: NextFunction) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -1042,6 +1068,13 @@ export function handleConsoleClaimAdmin(req: Request, res: Response) {
 
 export function handleConsoleOverview(req: Request, res: Response) {
   try {
+    const forceRefresh = req.query.forceRefresh === "1" || req.query.nocache === "1";
+    const cached = getCachedJson("overview", 8_000, forceRefresh);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const data = getOverviewData() as any;
     const aiDash = getMultiAiRoleDashboardState();
     const roleStatValues = Object.values(aiDash.roleStats || {});
@@ -1093,6 +1126,7 @@ export function handleConsoleOverview(req: Request, res: Response) {
       recentLogs: (tvBro.recentLogs || []).slice(0, 4),
     };
 
+    setCachedJson("overview", data);
     res.json(data);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1130,6 +1164,7 @@ export async function handleConsoleQuarantineStream(req: Request, res: Response)
       return;
     }
     const result = quarantineStream(id, reason || "Hata Kurtarma Protokolü: URL Doğrulanamadı (Kırık Link)");
+    invalidateApiReadCache();
     res.json({ ok: true, result });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1144,6 +1179,7 @@ export async function handleConsoleRestoreQuarantineStream(req: Request, res: Re
       return;
     }
     const result = restoreQuarantineStream(id, newUrl);
+    invalidateApiReadCache();
     res.json({ ok: true, result });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1158,6 +1194,7 @@ export async function handleConsoleDeleteStream(req: Request, res: Response) {
       return;
     }
     const result = deleteStream(id);
+    invalidateApiReadCache();
     res.json({ ok: true, result });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1319,6 +1356,7 @@ export function handleConsoleUpdateStream(req: Request, res: Response) {
   try {
     const { id, priority, status, remove } = req.body;
     const result = updateStreamItem({ id, priority, status, remove });
+    invalidateApiReadCache();
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1326,6 +1364,7 @@ export function handleConsoleUpdateStream(req: Request, res: Response) {
 }
 
 export async function handleConsoleRunEngine(req: Request, res: Response) {
+  invalidateApiReadCache();
   try {
     const { task } = req.body;
     if (task === "epg") {
@@ -2089,6 +2128,7 @@ export async function handleConsoleVodWorker(req: Request, res: Response) {
   try {
     const batch = Math.min(Number(req.body.batch) || 12, 50);
     const result = await runVodWorker(batch);
+    invalidateApiReadCache();
     res.json({ ok: true, result });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
@@ -2097,8 +2137,16 @@ export async function handleConsoleVodWorker(req: Request, res: Response) {
 
 export function handleConsoleVodOverview(req: Request, res: Response) {
   try {
+    const forceRefresh = req.query.forceRefresh === "1" || req.query.nocache === "1";
+    const cached = getCachedJson("vod_overview", 8_000, forceRefresh);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
     const data = getVodOverviewData();
-    res.json({ ok: true, ...data });
+    const payload = { ok: true, ...data };
+    setCachedJson("vod_overview", payload);
+    res.json(payload);
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -2106,6 +2154,14 @@ export function handleConsoleVodOverview(req: Request, res: Response) {
 
 export function handleConsoleVodStreams(req: Request, res: Response) {
   try {
+    const forceRefresh = req.query.forceRefresh === "1" || req.query.nocache === "1";
+    const cacheKey = `vod_streams:${req.originalUrl || JSON.stringify(req.query)}`;
+    const cached = getCachedJson(cacheKey, 10_000, forceRefresh);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const db = getRawDb();
     const type = req.query.type as string | undefined;
     const platform = req.query.platform as string | undefined;
@@ -2118,8 +2174,9 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
     const originScope = req.query.originScope as string | undefined;
     const audioLang = req.query.audioLang as string | undefined;
     const quality = req.query.quality as string | undefined;
+    const releaseYearRaw = req.query.releaseYear as string | undefined;
     const q = req.query.q as string | undefined;
-    const limit = Math.min(Math.max(Number(req.query.limit) || 150, 1), 1000);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 250, 1), 3000);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
 
     let whereSql = `WHERE ${PURE_VOD_SQL_CONDITION}`;
@@ -2135,10 +2192,12 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
       whereSql += ` AND NOT ((${YESILCAM_SQL_CONDITION}) OR (${TURK_SINEMA_SQL_CONDITION}))`;
     }
 
-    if (seriesScope === "foreign") {
+    if (platformGroup === "ulusal_tv") {
+      whereSql += ` AND type = 'series' AND (lower(coalesce(platform_brand, '')) = 'ulusal tv' OR NOT (${FOREIGN_SERIES_SQL_CONDITION}))`;
+    } else if (seriesScope === "foreign") {
       whereSql += ` AND (${FOREIGN_SERIES_SQL_CONDITION})`;
     } else if (seriesScope === "turkish") {
-      whereSql += ` AND type = 'series' AND NOT (${FOREIGN_SERIES_SQL_CONDITION})`;
+      whereSql += ` AND type = 'series' AND (lower(coalesce(platform_brand, '')) = 'ulusal tv' OR NOT (${FOREIGN_SERIES_SQL_CONDITION}))`;
     } else if (seriesScope === "platform") {
       whereSql += ` AND ((${TURKISH_PLATFORM_SQL_CONDITION}) OR (${FOREIGN_PLATFORM_SQL_CONDITION}) OR platform_brand IS NOT NULL)`;
     } else if (seriesScope === "platform_and_foreign") {
@@ -2158,8 +2217,12 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
 
     if (platformBrand && platformBrand !== "all") {
       const pb = platformBrand.trim().toLowerCase();
-      whereSql += ` AND (lower(coalesce(platform_brand, '')) = ? OR lower(title || ' ' || coalesce(category, '') || ' ' || coalesce(source, '') || ' ' || coalesce(source_website, '')) LIKE ?)`;
-      params.push(pb, `%${pb.replace(/\s*\/.*$/, "")}%`);
+      if (pb === "ulusal tv") {
+        whereSql += ` AND (lower(coalesce(platform_brand, '')) = 'ulusal tv' OR (type = 'series' AND lower(coalesce(broadcaster, '')) IN ('trt 1', 'atv', 'kanal d', 'show tv', 'star tv', 'now', 'tv8', 'ddizi', 'trdiziizle')))`;
+      } else {
+        whereSql += ` AND (lower(coalesce(platform_brand, '')) = ? OR lower(title || ' ' || coalesce(category, '') || ' ' || coalesce(source, '') || ' ' || coalesce(source_website, '')) LIKE ?)`;
+        params.push(pb, `%${pb.replace(/\s*\/.*$/, "")}%`);
+      }
     }
 
     if (audioLang && audioLang !== "all") {
@@ -2179,19 +2242,63 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
       whereSql += ` AND type = ?`;
       params.push(type);
     }
+
+    const buildBroadcasterMatcher = (rawVal: string) => {
+      const lower = rawVal.trim().toLowerCase();
+      const compact = lower.replace(/\s+/g, "");
+      const aliases = new Set<string>([lower, compact]);
+      if (lower === "trt 1" || lower === "trt1") {
+        aliases.add("trt1");
+        aliases.add("trtizle");
+        aliases.add("medya.trt");
+      } else if (lower === "now") {
+        aliases.add("nowtv");
+        aliases.add("foxtv");
+      } else if (lower === "kanal d") {
+        aliases.add("kanald");
+        aliases.add("duhnet");
+      } else if (lower === "show tv") {
+        aliases.add("showtv");
+        aliases.add("ciner.com.tr");
+      } else if (lower === "star tv") {
+        aliases.add("startv");
+      } else if (lower === "trdiziizle" || lower === "trdiziİzle") {
+        aliases.add("trdizi");
+      }
+      const likeClauses: string[] = [];
+      const likeParams: any[] = [];
+      for (const a of aliases) {
+        if (!a) continue;
+        likeClauses.push(`lower(coalesce(source, '') || ' ' || coalesce(source_website, '') || ' ' || coalesce(stream_url, '')) LIKE ?`);
+        likeParams.push(`%${a}%`);
+      }
+      return {
+        sql: `(lower(coalesce(broadcaster, '')) = ? OR lower(coalesce(platform_brand, '')) = ? OR ${likeClauses.join(" OR ")})`,
+        sqlParams: [lower, lower, ...likeParams],
+      };
+    };
+
     if (platform && platform !== "all") {
-      whereSql += ` AND (source LIKE ? OR source_website LIKE ?)`;
-      params.push(`%${platform}%`, `%${platform}%`);
+      if (platform.trim().toLowerCase() === "ulusal tv") {
+        whereSql += ` AND (lower(coalesce(platform_brand, '')) = 'ulusal tv' OR lower(coalesce(broadcaster, '')) IN ('trt 1', 'atv', 'kanal d', 'show tv', 'star tv', 'now', 'tv8', 'ddizi', 'trdiziizle'))`;
+      } else {
+        const m = buildBroadcasterMatcher(platform);
+        whereSql += ` AND ${m.sql}`;
+        params.push(...m.sqlParams);
+      }
     }
     if (broadcaster && broadcaster !== "all") {
-      const b = broadcaster.trim();
-      const bLower = b.toLowerCase();
-      whereSql += ` AND (lower(coalesce(broadcaster, '')) = ? OR lower(title || ' ' || coalesce(source, '') || ' ' || coalesce(source_website, '') || ' ' || coalesce(stream_url, '')) LIKE ?)`;
-      params.push(bLower, `%${bLower.replace(/\s*1$/, "").replace(/\s*tv$/, "")}%`);
+      const m = buildBroadcasterMatcher(broadcaster);
+      whereSql += ` AND ${m.sql}`;
+      params.push(...m.sqlParams);
     }
     if (quality && quality !== "all") {
       whereSql += ` AND upper(coalesce(quality_tier, '')) = ?`;
       params.push(quality.toUpperCase());
+    }
+    if (releaseYearRaw && /^\d{4}$/.test(releaseYearRaw.trim())) {
+      whereSql += ` AND release_year = ?`;
+      params.push(parseInt(releaseYearRaw.trim(), 10));
     }
     if (q) {
       whereSql += ` AND (title LIKE ? OR category LIKE ? OR source LIKE ? OR stream_url LIKE ? OR coalesce(broadcaster, '') LIKE ? OR coalesce(platform_brand, '') LIKE ?)`;
@@ -2235,7 +2342,9 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
     `;
 
     const streams = db.prepare(sql).all(...params, limit, offset);
-    res.json({ ok: true, streams, count: streams.length, total, offset, limit });
+    const payload = { ok: true, streams, count: streams.length, total, offset, limit };
+    setCachedJson(cacheKey, payload);
+    res.json(payload);
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -2244,6 +2353,7 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
 export function handleConsolePurgeShortsAndTrailers(_req: Request, res: Response) {
   try {
     const result = purgeShortsAndTrailersFromDb();
+    invalidateApiReadCache();
     res.json({ ok: true, ...result });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
@@ -3152,10 +3262,18 @@ export function handleConsoleTvBroStatus(_req: Request, res: Response) {
 
 export function handleConsoleNewsList(req: Request, res: Response) {
   try {
+    const forceRefresh = req.query.forceRefresh === "1" || req.query.nocache === "1";
+    const cacheKey = `news_list:${req.originalUrl || JSON.stringify(req.query)}`;
+    const cached = getCachedJson(cacheKey, 10_000, forceRefresh);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const db = getRawDb();
     const subFilter = ((req.query.subFilter as string | undefined) || "all").toLowerCase();
     const q = (req.query.q as string | undefined)?.trim();
-    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 600);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1500);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
 
     const isProgramSql = `(
@@ -3214,14 +3332,16 @@ export function handleConsoleNewsList(req: Request, res: Response) {
       )
       .all(...params, limit, offset);
 
-    res.json({
+    const payload = {
       ok: true,
       streams,
       total: Number(counts?.total || 0),
       totalFiltered,
       liveCount: Number(counts?.liveCount || 0),
       programCount: Number(counts?.programCount || 0),
-    });
+    };
+    setCachedJson(cacheKey, payload);
+    res.json(payload);
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err?.message || "Haber listesi alınamadı." });
   }
@@ -3230,6 +3350,7 @@ export function handleConsoleNewsList(req: Request, res: Response) {
 export async function handleConsoleNewsCrawl(_req: Request, res: Response) {
   try {
     const result = await runNewsBotCrawler();
+    invalidateApiReadCache();
     res.json({ ok: true, ...result });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err?.message || "Haber botu çalışırken hata oluştu." });
@@ -3345,10 +3466,18 @@ export async function handleConsoleMediaCrawlerPyRun(req: Request, res: Response
 
 export function handleConsoleTvPrograms(req: Request, res: Response) {
   try {
+    const forceRefresh = req.query.forceRefresh === "1" || req.query.nocache === "1";
+    const cacheKey = `tv_programs:${req.originalUrl || JSON.stringify(req.query)}`;
+    const cached = getCachedJson(cacheKey, 10_000, forceRefresh);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const db = getRawDb();
     const subFilter = ((req.query.subFilter as string | undefined) || "all").toLowerCase();
     const q = (req.query.q as string | undefined)?.trim();
-    const limit = Math.min(Math.max(Number(req.query.limit) || 250, 1), 800);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 250, 1), 2000);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
 
     const daytimeSql = `(
@@ -3411,7 +3540,7 @@ export function handleConsoleTvPrograms(req: Request, res: Response) {
       )
       .all(...params, limit, offset);
 
-    res.json({
+    const payload = {
       ok: true,
       streams,
       total: Number(counts?.total || 0),
@@ -3419,7 +3548,9 @@ export function handleConsoleTvPrograms(req: Request, res: Response) {
       comedyCount: Number(counts?.comedyCount || 0),
       realityCount: Number(counts?.realityCount || 0),
       daytimeCount: Number(counts?.daytimeCount || 0),
-    });
+    };
+    setCachedJson(cacheKey, payload);
+    res.json(payload);
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err?.message || "TV programları listelenemedi." });
   }
@@ -3443,6 +3574,14 @@ export async function handleConsolePosterProxy(req: Request, res: Response) {
     return;
   }
   try {
+    const memHit = posterProxyCache.get(rawUrl);
+    if (memHit && Date.now() - memHit.atMs < 6 * 3600_000) {
+      res.setHeader("Content-Type", memHit.ct);
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.send(memHit.buf);
+      return;
+    }
+
     const u = new URL(rawUrl);
     if (isDisallowedPosterHost(u.hostname)) {
       res.status(403).end();
@@ -3472,7 +3611,13 @@ export async function handleConsolePosterProxy(req: Request, res: Response) {
       res.status(404).end();
       return;
     }
-    res.setHeader("Content-Type", ct.startsWith("image/") ? ct : "image/jpeg");
+    const finalCt = ct.startsWith("image/") ? ct : "image/jpeg";
+    if (posterProxyCache.size >= 180) {
+      const oldest = posterProxyCache.keys().next().value;
+      if (oldest) posterProxyCache.delete(oldest);
+    }
+    posterProxyCache.set(rawUrl, { ct: finalCt, buf, atMs: Date.now() });
+    res.setHeader("Content-Type", finalCt);
     res.setHeader("Cache-Control", "public, max-age=86400");
     res.send(buf);
   } catch {
@@ -3482,8 +3627,17 @@ export async function handleConsolePosterProxy(req: Request, res: Response) {
 
 export async function handleConsoleVodResolvePosters(req: Request, res: Response) {
   try {
-    const limit = Math.min(Math.max(Number(req.body?.limit) || 35, 1), 120);
+    const all = Boolean(req.body?.all);
+    if (all) {
+      const rounds = Math.min(Math.max(Number(req.body?.maxRounds) || 6, 1), 12);
+      const summary = await resolveAllMissingVodPosters(rounds);
+      invalidateApiReadCache();
+      res.json({ ok: true, ...summary });
+      return;
+    }
+    const limit = Math.min(Math.max(Number(req.body?.limit) || 50, 1), 200);
     const result = await backfillMissingVodPosters(limit);
+    invalidateApiReadCache();
     res.json({ ok: true, ...result });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err?.message || "Poster çözümleme hatası." });

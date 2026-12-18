@@ -295,7 +295,26 @@ export class ClientRequestQueue {
 }
 
 export const browserCache = new ClientCache(250);
-export const browserRequestQueue = new ClientRequestQueue(4);
+export const browserRequestQueue = new ClientRequestQueue(2);
+
+let rateLimitCooldownUntil = 0;
+
+export function isClientRateLimited(now = Date.now()): boolean {
+  return now < rateLimitCooldownUntil;
+}
+
+export function getRateLimitCooldownRemainingMs(now = Date.now()): number {
+  return Math.max(0, rateLimitCooldownUntil - now);
+}
+
+export function tripClientRateLimitCooldown(durationMs = 20000, now = Date.now()): void {
+  const clamped = Math.max(5000, Math.min(120000, durationMs));
+  rateLimitCooldownUntil = Math.max(rateLimitCooldownUntil, now + clamped);
+}
+
+export function resetClientRateLimitCooldown(): void {
+  rateLimitCooldownUntil = 0;
+}
 
 export interface CachedFetchOptions {
   ttlMs?: number;
@@ -315,15 +334,24 @@ export async function cachedJsonFetch<T>(
   opts: CachedFetchOptions = {}
 ): Promise<T> {
   const key = opts.cacheKey || url;
-  const ttlMs = opts.ttlMs ?? 12000;
-  const staleTtlMs = opts.staleTtlMs ?? 45000;
-  const retries = opts.retries ?? 3;
-  const retryDelayMs = opts.retryDelayMs ?? 650;
-  const fallbackToStaleOnError = opts.fallbackToStaleOnError ?? false;
+  const ttlMs = opts.ttlMs ?? 20000;
+  const staleTtlMs = opts.staleTtlMs ?? 90000;
+  const retries = opts.retries ?? 2;
+  const retryDelayMs = opts.retryDelayMs ?? 800;
+  const fallbackToStaleOnError = opts.fallbackToStaleOnError ?? true;
 
   const cached = browserCache.get<T>(key);
+  if (isClientRateLimited()) {
+    if (cached.hit && cached.value !== undefined) {
+      return cached.value as T;
+    }
+    if ((opts.priority || "normal") === "low") {
+      throw new Error("İstek yoğunluğu nedeniyle arka plan yenilemesi duraklatıldı");
+    }
+  }
+
   if (!opts.forceRefresh && cached.hit) {
-    if (cached.stale) {
+    if (cached.stale && !isClientRateLimited()) {
       // Trigger low-priority background revalidation without blocking UI
       void browserRequestQueue
         .enqueue(
@@ -354,7 +382,8 @@ export async function cachedJsonFetch<T>(
 }
 
 function isTransientHttpStatus(status: number): boolean {
-  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+  // Never retry HTTP 429 in a tight loop — retrying 429 worsens gateway "Rate exceeded" lockouts
+  return status === 408 || status === 502 || status === 503 || status === 504;
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -365,8 +394,8 @@ export async function executeJsonFetch<T>(
   url: string,
   timeoutMs: number,
   errorMessage?: string,
-  retries = 3,
-  retryDelayMs = 650
+  retries = 2,
+  retryDelayMs = 800
 ): Promise<T> {
   const maxAttempts = Math.max(1, 1 + Math.max(0, retries));
   let lastError: Error | null = null;
@@ -380,9 +409,25 @@ export async function executeJsonFetch<T>(
       const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
       const contentType = res.headers?.get?.("content-type")?.toLowerCase() || "";
 
+      if (res.status === 429) {
+        const retryAfterRaw = res.headers?.get?.("retry-after");
+        const retryAfterSec = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : NaN;
+        const cooldownMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 20000;
+        tripClientRateLimitCooldown(cooldownMs);
+        throw new Error("Sunucu istek limiti aşıldı (Rate exceeded). Birkaç saniye içinde otomatik toparlanacaktır.");
+      }
+
       if (!res.ok) {
-        const errBody = await res.json().catch(() => null);
-        const serverErr = errBody && typeof errBody.error === "string" ? errBody.error : "";
+        const rawErrText = await res.text().catch(() => "");
+        if (/rate exceeded|too many requests/i.test(rawErrText)) {
+          tripClientRateLimitCooldown(20000);
+          throw new Error("Sunucu istek limiti aşıldı (Rate exceeded). Birkaç saniye içinde otomatik toparlanacaktır.");
+        }
+        let serverErr = "";
+        try {
+          const parsed = rawErrText ? JSON.parse(rawErrText) : null;
+          if (parsed && typeof parsed.error === "string") serverErr = parsed.error;
+        } catch {}
         const err = new Error(serverErr || errorMessage || `HTTP ${res.status}`);
         const isTransientHtml = contentType.includes("text/html") && (res.status >= 500 || res.status === 404);
         // Retry gateway/proxy errors, transient HTML fallback, or non-JSON 500s during dev-server restart
@@ -398,6 +443,10 @@ export async function executeJsonFetch<T>(
       } else {
         const rawText = await res.text();
         const trimmed = rawText.trim();
+        if (/^rate exceeded/i.test(trimmed)) {
+          tripClientRateLimitCooldown(20000);
+          throw new Error("Sunucu istek limiti aşıldı (Rate exceeded). Birkaç saniye içinde otomatik toparlanacaktır.");
+        }
         if (!trimmed || trimmed.startsWith("<")) {
           const transientErr = new Error(errorMessage || "Sunucudan geçersiz veya boş yanıt döndü");
           if (attempt < maxAttempts - 1) {
@@ -415,6 +464,9 @@ export async function executeJsonFetch<T>(
         // handled below
       } else {
         const msg = String(err?.message || "");
+        if (/rate exceeded/i.test(msg)) {
+          throw err instanceof Error ? err : new Error(msg);
+        }
         const isNetworkOrTimeout =
           err?.name === "AbortError" ||
           err?.name === "TypeError" ||
@@ -423,7 +475,7 @@ export async function executeJsonFetch<T>(
           msg.includes("NetworkError") ||
           msg.includes("fetch failed") ||
           msg.includes("JSON");
-        if (attempt < maxAttempts - 1 && isNetworkOrTimeout) {
+        if (attempt < maxAttempts - 1 && isNetworkOrTimeout && !isClientRateLimited()) {
           lastError = err instanceof Error ? err : new Error(errorMessage || msg);
           shouldRetry = true;
         } else {

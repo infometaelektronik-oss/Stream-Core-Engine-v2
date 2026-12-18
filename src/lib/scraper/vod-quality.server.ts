@@ -166,7 +166,7 @@ export async function selectBestFullHdStream(
 
     const val = await validateStream(candidate, referer, undefined, extraHeadersByUrl?.[candidate]);
     if (!val.ok || !val.isVideo || val.isAudioOnly) continue;
-    if (val.isShortClip || val.isLive) continue;
+    if (val.isShortClip || val.isLive || val.isVertical) continue;
 
     const totalScore = scoreVodCandidate(candidate, val);
     if (!best || totalScore > best.score) {

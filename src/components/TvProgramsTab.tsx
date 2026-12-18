@@ -27,10 +27,15 @@ interface Props {
 function getProgramShowKey(stream: StreamItem): string {
   const raw = (stream.title || "").trim();
   const cleaned = raw
+    .replace(/^(?:program[iıİI]?|dizi(?:si)?)\s*[iıİI]zle\s*[–\-—:]\s*/gi, "")
+    .replace(/^\d{1,2}\s+(?:ocak|şubat|subat|mart|nisan|mayıs|mayis|haziran|temmuz|ağustos|agustos|eylül|eylul|ekim|kasım|kasim|aralık|aralik)\s+(?:19\d\d|20\d\d)\s+/gi, "")
+    .replace(/\s*\(?\s*engelsiz(?:\s+[iıİI]zle)?\s*\)?/gi, "")
+    .replace(/\b(?:yeni\s+b[oö]l[uü]m|t[uü]m\s+b[oö]l[uü]m|program[iıİI]?)\s+[iıİI]zle\b/gi, "")
     .replace(/\b\d+\.\s*Sezon\s*\d+\.\s*B[oö]l[uü]m.*$/i, "")
     .replace(/\b\d+\.\s*B[oö]l[uü]m.*$/i, "")
     .replace(/\bS\d+\s*E\d+.*$/i, "")
-    .replace(/\b(?:Full HD|1080p|720p|İzle|Tek Parça|Son Bölüm)\b/gi, "")
+    .replace(/\s+\d{3,7}$/g, "")
+    .replace(/\b(?:Full HD|1080p|720p|[iıİI]zle|Tek Parça|Son Bölüm|Cem Y[ıi]lmaz)\b/gi, "")
     .replace(/[–\-:|]+\s*$/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -60,12 +65,12 @@ export function TvProgramsTab({ onPreview, onRefreshOverview, showToast }: Props
   const [scanningPrograms, setScanningPrograms] = useState(false);
 
   const loadPrograms = async (forceRefresh = false) => {
-    setLoading(true);
+    if (streams.length === 0) setLoading(true);
     try {
       const res = await api.listTvPrograms({
         subFilter,
         q: q || undefined,
-        limit: 500,
+        limit: 1500,
         offset: 0,
         forceRefresh,
       });
@@ -82,16 +87,20 @@ export function TvProgramsTab({ onPreview, onRefreshOverview, showToast }: Props
   };
 
   useEffect(() => {
+    if (!q.trim()) {
+      void loadPrograms();
+      return;
+    }
     const timer = setTimeout(() => {
       void loadPrograms();
-    }, 180);
+    }, 140);
     return () => clearTimeout(timer);
   }, [subFilter, q]);
 
   const handleResolvePosters = async () => {
     setResolvingPosters(true);
     try {
-      const res = await api.resolveVodPosters(50);
+      const res = await api.resolveVodPosters(150);
       showToast(
         `Afişler güncellendi: ${res.checked} program kontrol edildi, ${res.resolved} özgün poster eşlendi.`,
         "ok"
@@ -166,8 +175,13 @@ export function TvProgramsTab({ onPreview, onRefreshOverview, showToast }: Props
       if (!grp.broadcaster && item.broadcaster) grp.broadcaster = item.broadcaster;
       const seasonNum = item.season_number && item.season_number > 0 ? item.season_number : 1;
       if (!grp.seasons.has(seasonNum)) grp.seasons.set(seasonNum, []);
-      grp.seasons.get(seasonNum)!.push(item);
-      grp.totalEpisodes += 1;
+      const existingEps = grp.seasons.get(seasonNum)!;
+      const epNum = item.episode_number ?? null;
+      const isDuplicateEp = epNum !== null && existingEps.some((e) => e.episode_number === epNum);
+      if (!isDuplicateEp) {
+        existingEps.push(item);
+        grp.totalEpisodes += 1;
+      }
     }
 
     for (const grp of map.values()) {
@@ -431,26 +445,24 @@ export function TvProgramsTab({ onPreview, onRefreshOverview, showToast }: Props
                       </div>
                     </div>
 
-                    {seasonNums.length > 1 && (
-                      <div className="flex flex-wrap items-center gap-1">
-                        {seasonNums.map((sNum) => (
-                          <button
-                            key={sNum}
-                            type="button"
-                            onClick={() => setSelectedSeasons((prev) => ({ ...prev, [grp.key]: sNum }))}
-                            className={`px-2 py-0.5 rounded-md text-[11px] font-mono transition-colors whitespace-nowrap shrink-0 ${
-                              activeSeason === sNum
-                                ? "bg-amber-500 text-slate-950 font-bold"
-                                : "bg-slate-900/80 text-slate-400 hover:text-white border border-white/10"
-                            }`}
-                          >
-                            {sNum}. Sezon
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1">
+                      {seasonNums.map((sNum) => (
+                        <button
+                          key={sNum}
+                          type="button"
+                          onClick={() => setSelectedSeasons((prev) => ({ ...prev, [grp.key]: sNum }))}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-mono transition-colors whitespace-nowrap shrink-0 ${
+                            activeSeason === sNum
+                              ? "bg-amber-500 text-slate-950 font-bold"
+                              : "bg-slate-900/80 text-slate-400 hover:text-white border border-white/10"
+                          }`}
+                        >
+                          {sNum}. Sezon
+                        </button>
+                      ))}
+                    </div>
 
-                    <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-1">
+                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
                       {seasonEpisodes.map((ep, idx) => (
                         <button
                           key={ep.id}
@@ -461,7 +473,6 @@ export function TvProgramsTab({ onPreview, onRefreshOverview, showToast }: Props
                         >
                           <Play className="w-2.5 h-2.5 fill-current" />
                           <span>
-                            {seasonNums.length > 1 ? `S${activeSeason} ` : ""}
                             {ep.episode_number ? `${ep.episode_number}. Bölüm` : `Bölüm ${idx + 1}`}
                           </span>
                         </button>
