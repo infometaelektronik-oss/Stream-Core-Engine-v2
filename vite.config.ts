@@ -20,17 +20,8 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id: string) {
-            if (id.includes("node_modules/react/") || id.includes("node_modules/react-dom/")) {
-              return "vendor-react";
-            }
             if (id.includes("node_modules/hls.js/")) {
               return "vendor-hls";
-            }
-            if (id.includes("node_modules/firebase/") || id.includes("node_modules/@firebase/")) {
-              return "vendor-firebase";
-            }
-            if (id.includes("node_modules/lucide-react/")) {
-              return "vendor-icons";
             }
             return undefined;
           },

@@ -10,7 +10,8 @@ interface StreamPosterProps {
 }
 
 const failedPosterUrls = new Set<string>();
-const MAX_ACTIVE_PROXY_POSTERS = 3;
+const MAX_ACTIVE_PROXY_POSTERS = 1;
+const PROXY_SPACING_MS = 250;
 let activeProxyPosters = 0;
 const waitingProxyResolvers: Array<() => void> = [];
 
@@ -30,7 +31,9 @@ function acquireProxySlot(): Promise<void> {
 function releaseProxySlot(): void {
   activeProxyPosters = Math.max(0, activeProxyPosters - 1);
   const next = waitingProxyResolvers.shift();
-  if (next) next();
+  if (next) {
+    setTimeout(next, PROXY_SPACING_MS);
+  }
 }
 
 function isPlaceholderPoster(url?: string | null): boolean {

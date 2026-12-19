@@ -267,35 +267,7 @@ async function startServer() {
   const distPath = path.resolve(__dirname, "dist");
   const distIndex = path.join(distPath, "index.html");
 
-  const isDistFresh = (): boolean => {
-    try {
-      if (!fs.existsSync(distIndex)) return false;
-      const distMtime = fs.statSync(distIndex).mtimeMs;
-      const watchFiles = [
-        path.resolve(__dirname, "index.html"),
-        path.resolve(__dirname, "src/App.tsx"),
-        path.resolve(__dirname, "src/main.tsx"),
-        path.resolve(__dirname, "src/index.css"),
-      ];
-      for (const f of watchFiles) {
-        if (fs.existsSync(f) && fs.statSync(f).mtimeMs > distMtime) return false;
-      }
-      const compDir = path.resolve(__dirname, "src/components");
-      if (fs.existsSync(compDir)) {
-        for (const entry of fs.readdirSync(compDir)) {
-          if (entry.endsWith(".tsx") || entry.endsWith(".ts")) {
-            const p = path.join(compDir, entry);
-            if (fs.statSync(p).mtimeMs > distMtime) return false;
-          }
-        }
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  const serveBuiltDist = isProd || (hmrDisabled && process.env.FORCE_VITE_DEV !== "1" && isDistFresh());
+  const serveBuiltDist = isProd || (hmrDisabled && process.env.FORCE_VITE_DEV !== "1" && fs.existsSync(distIndex));
 
   if (!serveBuiltDist) {
     app.use("/assets", express.static(path.resolve(__dirname, "public/assets"), { maxAge: "7d" }));
@@ -358,6 +330,12 @@ async function startServer() {
   });
   process.once("SIGTERM", () => {
     void shutdown("SIGTERM");
+  });
+  process.on("unhandledRejection", (reason) => {
+    console.error("[Core Stream Engine] Unhandled Rejection (isolated):", reason);
+  });
+  process.on("uncaughtException", (err) => {
+    console.error("[Core Stream Engine] Uncaught Exception (isolated):", err);
   });
 }
 

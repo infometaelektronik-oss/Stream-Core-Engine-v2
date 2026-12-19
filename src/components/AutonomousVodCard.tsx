@@ -105,7 +105,7 @@ export function AutonomousVodCard({
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (isClientRateLimited()) return;
       void fetchStatus(true);
-    }, 45000);
+    }, 120000);
     return () => clearInterval(id);
   }, [fetchStatus]);
 

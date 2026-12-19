@@ -256,7 +256,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (isClientRateLimited()) return;
       api.getOverview(true).then(setOverview).catch(() => {});
-    }, 45000);
+    }, 120000);
     return () => clearInterval(interval);
   }, []);
 

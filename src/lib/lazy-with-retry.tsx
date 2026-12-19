@@ -21,7 +21,7 @@ export function lazyWithRetry<T extends ComponentType<any>>(
 ): React.LazyExoticComponent<T> {
   return lazy<T>(async () => {
     let lastErr: unknown;
-    const delays = [600, 1500, 3000];
+    const delays = [1500, 3500, 6000];
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         return await loader();

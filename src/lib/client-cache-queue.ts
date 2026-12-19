@@ -208,6 +208,7 @@ const PRIORITY_WEIGHT: Record<RequestPriority, number> = {
 
 export class ClientRequestQueue {
   private readonly maxConcurrent: number;
+  private readonly minSpacingMs: number;
   private readonly queue: Array<QueuedTask<any>> = [];
   private readonly inFlight = new Map<string, Promise<any>>();
   private activeCount = 0;
@@ -215,9 +216,12 @@ export class ClientRequestQueue {
   private completedCount = 0;
   private dedupedCount = 0;
   private failedCount = 0;
+  private lastDispatchAt = 0;
+  private spacingTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(maxConcurrent = 4) {
+  constructor(maxConcurrent = 2, minSpacingMs = 0) {
     this.maxConcurrent = Math.max(1, maxConcurrent);
+    this.minSpacingMs = Math.max(0, minSpacingMs);
   }
 
   enqueue<T>(
@@ -261,8 +265,21 @@ export class ClientRequestQueue {
 
   private pump(): void {
     while (this.activeCount < this.maxConcurrent && this.queue.length > 0) {
+      if (this.minSpacingMs > 0) {
+        const elapsed = Date.now() - this.lastDispatchAt;
+        if (elapsed < this.minSpacingMs) {
+          if (!this.spacingTimer) {
+            this.spacingTimer = setTimeout(() => {
+              this.spacingTimer = null;
+              this.pump();
+            }, this.minSpacingMs - elapsed);
+          }
+          return;
+        }
+      }
       const task = this.queue.shift()!;
       this.activeCount += 1;
+      this.lastDispatchAt = Date.now();
 
       Promise.resolve()
         .then(() => task.run())
@@ -295,7 +312,7 @@ export class ClientRequestQueue {
 }
 
 export const browserCache = new ClientCache(250);
-export const browserRequestQueue = new ClientRequestQueue(2);
+export const browserRequestQueue = new ClientRequestQueue(2, 100);
 
 let rateLimitCooldownUntil = 0;
 
@@ -307,7 +324,7 @@ export function getRateLimitCooldownRemainingMs(now = Date.now()): number {
   return Math.max(0, rateLimitCooldownUntil - now);
 }
 
-export function tripClientRateLimitCooldown(durationMs = 20000, now = Date.now()): void {
+export function tripClientRateLimitCooldown(durationMs = 30000, now = Date.now()): void {
   const clamped = Math.max(5000, Math.min(120000, durationMs));
   rateLimitCooldownUntil = Math.max(rateLimitCooldownUntil, now + clamped);
 }
