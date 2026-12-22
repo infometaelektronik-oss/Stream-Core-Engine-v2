@@ -1,15 +1,15 @@
 /**
- * Role-Based Multi-AI Orchestration Router
- * Assigns distinct specialized AI providers/models across 8 operational roles,
- * each governed by an explicit Markdown skill contract under src/lib/scraper/ai-skills/*.skill.md.
+ * Role-Based NVIDIA NIM AI Orchestration Router
+ * Single AI provider powering all 12 operational roles exclusively through NVIDIA NIM
+ * (40 RPM free tier, safely rate-limited at 38 RPM in nvidia-nim.server.ts).
  *
- * Keys are read strictly from server-side process.env variables (zero UI key inputs).
- * If a provider lacks an API key or hits a rate limit (429), calls fail over along
- * the configured fallback chain down to the deterministic Local Heuristic Engine.
+ * Each role is governed by an explicit Markdown skill contract under src/lib/scraper/ai-skills/*.skill.md.
+ * Secrets are read strictly from server-side process.env (NVIDIA_API_KEY / NVIDIA_NIM_API_KEY).
+ * When NVIDIA_API_KEY is not yet configured or hits the 40 RPM cooldown, calls fall back gracefully
+ * to the deterministic Local Rule Engine so background queues never stall.
  */
 import fs from "node:fs";
 import path from "node:path";
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { getRawDb } from "../db";
 import { isBlockedMediaDomainOrUrl, isNonPlayableEmbedUrl } from "../url-blocklist";
 import {
@@ -20,11 +20,17 @@ import {
 } from "../turkish-cinema-classifier";
 import { smartHeuristicResolve } from "./nlp.server";
 import {
-  getGeminiQuotaStatus,
-  isGeminiQuotaCoolingDown,
-  isQuotaOrRateLimitError,
-  tripGeminiCooldown,
-} from "./gemini-quota.server";
+  CURATED_NVIDIA_MODELS,
+  NVIDIA_PRIMARY_MODEL,
+  getActiveNvidiaModels,
+  getNvidiaApiKey,
+  getNvidiaRateBudget,
+  isNvidiaCoolingDown,
+  nvidiaNimChatJson,
+  refreshNvidiaModelsInBackground,
+} from "./nvidia-nim.server";
+
+export { getActiveNvidiaModels, refreshNvidiaModelsInBackground };
 
 export type AiRoleId =
   | "catalog_audit"
@@ -40,14 +46,7 @@ export type AiRoleId =
   | "playlist_surgeon"
   | "quality_shield";
 
-export type AiProviderId =
-  | "gemini"
-  | "claude"
-  | "openai"
-  | "openrouter"
-  | "deepseek"
-  | "grok"
-  | "local_heuristic";
+export type AiProviderId = "nvidia" | "local_heuristic";
 
 export interface AiRoleConfig {
   roleId: AiRoleId;
@@ -71,6 +70,8 @@ export interface ProviderAvailability {
   cooldownRemainingSec: number;
   lastError: string | null;
   availableModels: Array<{ id: string; label: string }>;
+  rateLimitPerMin?: number;
+  remainingThisMin?: number;
 }
 
 export interface StreamPreAdmitVerdict {
@@ -158,68 +159,13 @@ export const PROVIDER_CATALOG: Record<
     models: Array<{ id: string; label: string }>;
   }
 > = {
-  gemini: {
-    label: "Google Gemini",
-    envVarName: "GEMINI_API_KEY",
-    models: [
-      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
-      { id: "gemini-4-neon", label: "Gemini 4 Neon" },
-      { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
-    ],
-  },
-  claude: {
-    label: "Anthropic Claude",
-    envVarName: "ANTHROPIC_API_KEY",
-    models: [
-      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-      { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-    ],
-  },
-  openai: {
-    label: "OpenAI ChatGPT",
-    envVarName: "OPENAI_API_KEY",
-    models: [
-      { id: "gpt-5", label: "ChatGPT GPT-5" },
-      { id: "gpt-5-mini", label: "ChatGPT GPT-5 Mini" },
-      { id: "gpt-5-pro", label: "ChatGPT GPT-5 Pro" },
-    ],
-  },
-  openrouter: {
-    label: "OpenRouter",
-    envVarName: "OPENROUTER_API_KEY",
-    models: [
-      { id: "openai/gpt-5", label: "OpenRouter · GPT-5" },
-      { id: "anthropic/claude-opus-5", label: "OpenRouter · Claude Opus 5" },
-      { id: "deepseek/deepseek-v4.1-flash", label: "OpenRouter · DeepSeek V4.1 Flash" },
-      { id: "deepseek/deepseek-v4-pro", label: "OpenRouter · DeepSeek V4 Pro" },
-      { id: "google/gemini-4-hydrogen", label: "OpenRouter · Gemini 4 Hydrogen" },
-      { id: "google/gemini-4-neon", label: "OpenRouter · Gemini 4 Neon" },
-      { id: "qwen/qwen4-35b", label: "OpenRouter · Qwen 4 35B" },
-      { id: "meta-llama/llama-4-maverick", label: "OpenRouter · Llama 4 Maverick" },
-      { id: "meta-llama/llama-4-scout", label: "OpenRouter · Llama 4 Scout" },
-      { id: "mistralai/mistral-large-instruct", label: "OpenRouter · Mistral Large Latest" },
-      { id: "x-ai/grok-4.1-fast", label: "OpenRouter · Grok 4.1 Fast" },
-      { id: "cohere/command-a", label: "OpenRouter · Cohere Command A" },
-    ],
-  },
-  deepseek: {
-    label: "DeepSeek",
-    envVarName: "DEEPSEEK_API_KEY",
-    models: [
-      { id: "deepseek-chat", label: "DeepSeek V4 Chat" },
-      { id: "deepseek-reasoner", label: "DeepSeek Reasoner" },
-    ],
-  },
-  grok: {
-    label: "xAI Grok",
-    envVarName: "XAI_API_KEY",
-    models: [
-      { id: "grok-4", label: "Grok 4" },
-      { id: "grok-4-fast", label: "Grok 4 Fast" },
-    ],
+  nvidia: {
+    label: "NVIDIA NIM (40 İstek/dk)",
+    envVarName: "NVIDIA_API_KEY",
+    models: CURATED_NVIDIA_MODELS,
   },
   local_heuristic: {
-    label: "Yerel AI Kural Motoru",
+    label: "Yerel Kural Motoru (Yedek)",
     envVarName: "DAIMA_AKTIF",
     models: [{ id: "tr-media-heuristic-v4", label: "Yerel Hızlı Sınıflandırıcı" }],
   },
@@ -228,170 +174,122 @@ export const PROVIDER_CATALOG: Record<
 export const DEFAULT_ROLE_CONFIGS: Record<AiRoleId, AiRoleConfig> = {
   catalog_audit: {
     roleId: "catalog_audit",
-    label: "Toplam Katalog Denetimi",
-    description: "Tüm katalogda Yeşilçam / Türk Sineması ayrımı, duplicate temizliği ve meta doğrulama yapar.",
-    primaryProvider: "openrouter",
-    primaryModel: "anthropic/claude-opus-5",
-    fallbackOpenRouterModel: "anthropic/claude-opus-5",
-    fallbackChain: ["claude", "gemini", "openai", "local_heuristic"],
+    label: "Toplam Katalog Denetimi (Sıfır Silme)",
+    description: "Tüm katalogda Yeşilçam / Türk Sineması ayrımı, ayna düzenleme ve meta doğrulama yapar; hiçbir kaydı silmez.",
+    primaryProvider: "nvidia",
+    primaryModel: "moonshotai/kimi-k3.1-pro",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   active_guard: {
     roleId: "active_guard",
     label: "Aktif Yayınlar Koruması",
     description: "Canlı yayın ve VOD akışlarının başlık-URL uyumunu ve bozuk/fragman kaçaklarını denetler.",
-    primaryProvider: "openai",
-    primaryModel: "gpt-5",
-    fallbackOpenRouterModel: "openai/gpt-5",
-    fallbackChain: ["openrouter", "gemini", "deepseek", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "nvidia/nemotron-3.5-lightning-30b-a3b",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   queue_worker: {
     roleId: "queue_worker",
     label: "Kuyruk İşleri & Triyaj",
     description: "Bekleyen crawl işlerini önceliklendirir, spam veya boş sayfaları beklemeden eler.",
-    primaryProvider: "gemini",
-    primaryModel: "gemini-4-hydrogen",
-    fallbackOpenRouterModel: "google/gemini-4-hydrogen",
-    fallbackChain: ["openrouter", "deepseek", "openai", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "nvidia/nemotron-3.5-bolt-e4b",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   pending_verify: {
     roleId: "pending_verify",
     label: "Bekleyen Onay Kapısı",
     description: "Pending akışları bekletmeden tek tek analiz eder; çalışanları aktif eder, arızalıları karantinaya alır.",
-    primaryProvider: "deepseek",
-    primaryModel: "deepseek-chat",
-    fallbackOpenRouterModel: "deepseek/deepseek-v4.1-flash",
-    fallbackChain: ["openrouter", "gemini", "openai", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "nvidia/nemotron-3.5-decision-8b",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   forum_validator: {
     roleId: "forum_validator",
     label: "IPTV Forum & Bot Doğrulayıcı",
     description: "Forum ve bot paylaşımlarından çekilen M3U/Xtream linklerini sisteme eklemeden önce süzer.",
-    primaryProvider: "openrouter",
-    primaryModel: "meta-llama/llama-4-maverick",
-    fallbackOpenRouterModel: "x-ai/grok-4.1-fast",
-    fallbackChain: ["grok", "deepseek", "gemini", "openai", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "perplexity-ai/pplx-decider-v1.3",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   tvbro_playwright: {
     roleId: "tvbro_playwright",
     label: "TV-Bro Playwright Ajanı",
     description: "Motor içi tarayıcıda sayfa navigasyonu, oynatıcı tıklama ve yakalanan akış onayını yönetir.",
-    primaryProvider: "openrouter",
-    primaryModel: "qwen/qwen4-35b",
-    fallbackOpenRouterModel: "qwen/qwen4-35b",
-    fallbackChain: ["gemini", "openai", "deepseek", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   vod_classifier: {
     roleId: "vod_classifier",
     label: "Film, Dizi & Yeşilçam Sınıflandırıcı",
     description: "Film ile diziyi ayırır, Yeşilçam / Güncel Türk Sineması, sezon-bölüm ve yayıncı etiketlerini üretir.",
-    primaryProvider: "openrouter",
-    primaryModel: "mistralai/mistral-large-instruct",
-    fallbackOpenRouterModel: "mistralai/mistral-large-instruct",
-    fallbackChain: ["openai", "gemini", "deepseek", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "qwen/qwen4-35b-a3b",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   discovery_planner: {
     roleId: "discovery_planner",
-    label: "Otonom Keşif & Sorgu Planlayıcı",
-    description: "Dizi, sinema ve canlı TV keşif sorgularını planlar; yeni portallar ve eksik bölümler için hedef üretir.",
-    primaryProvider: "openrouter",
-    primaryModel: "deepseek/deepseek-v4-pro",
-    fallbackOpenRouterModel: "deepseek/deepseek-v4-pro",
-    fallbackChain: ["gemini", "openai", "deepseek", "local_heuristic"],
+    label: "Derin Keşif Lideri (TV · Film · Dizi)",
+    description: "En güçlü model (550B): canlı TV, film (Yeşilçam + Güncel + Yabancı) ve dizi (1→Son bölüm) kaynaklarını derinlemesine tarar; hiçbir veriyi silmez.",
+    primaryProvider: "nvidia",
+    primaryModel: "nvidia/nemotron-3-ultra-550b-a55b",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   dead_stream_doctor: {
     roleId: "dead_stream_doctor",
     label: "Ölü Yayın & Hata Teşhis Uzmanı",
     description: "Başarısız 403/404/timeout problarını analiz edip geçici engel ile kalıcı kırık akışı ayırır.",
-    primaryProvider: "openrouter",
-    primaryModel: "x-ai/grok-4.1-fast",
-    fallbackOpenRouterModel: "x-ai/grok-4.1-fast",
-    fallbackChain: ["grok", "deepseek", "gemini", "openai", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   epg_matcher: {
     roleId: "epg_matcher",
     label: "EPG & Canlı Kanal Eşleştirici",
     description: "XMLTV yayın rehberi kanal adlarını katalogdaki canlı kanalların standart anahtarlarıyla eşler.",
-    primaryProvider: "openrouter",
-    primaryModel: "google/gemini-4-neon",
-    fallbackOpenRouterModel: "google/gemini-4-neon",
-    fallbackChain: ["gemini", "openai", "deepseek", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "google/gemma-3-12b-it",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   playlist_surgeon: {
     roleId: "playlist_surgeon",
     label: "Toplu M3U & Xtream Paket Cerrahı",
     description: "Toplu M3U/Xtream paketlerindeki bozuk grup başlıklarını temizleyip Türkçe kategorilere ayırır.",
-    primaryProvider: "openrouter",
-    primaryModel: "meta-llama/llama-4-scout",
-    fallbackOpenRouterModel: "meta-llama/llama-4-scout",
-    fallbackChain: ["deepseek", "openai", "gemini", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "minimaxai/minimax-m3.1-flash",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
   quality_shield: {
     roleId: "quality_shield",
     label: "Kalite, CORS & Oynatıcı Kalkanı",
     description: "HLS çözünürlük kalitesini, ses-video ayrışmasını ve yayıncı Referer/CORS uyumunu denetler.",
-    primaryProvider: "openrouter",
-    primaryModel: "cohere/command-a",
-    fallbackOpenRouterModel: "cohere/command-a",
-    fallbackChain: ["openai", "gemini", "deepseek", "local_heuristic"],
+    primaryProvider: "nvidia",
+    primaryModel: "z-ai/glm-5.3-flash",
+    fallbackChain: ["nvidia", "local_heuristic"],
     enabled: true,
   },
 };
 
-const providerCooldowns = new Map<AiProviderId, { untilMs: number; lastError: string }>();
-
 function getEnvKeyForProvider(provider: AiProviderId): string | null {
-  switch (provider) {
-    case "gemini":
-      return process.env.GEMINI_API_KEY?.trim() || null;
-    case "claude":
-      return process.env.ANTHROPIC_API_KEY?.trim() || null;
-    case "openai":
-      return process.env.OPENAI_API_KEY?.trim() || null;
-    case "openrouter":
-      return process.env.OPENROUTER_API_KEY?.trim() || null;
-    case "deepseek":
-      return process.env.DEEPSEEK_API_KEY?.trim() || null;
-    case "grok":
-      return process.env.XAI_API_KEY?.trim() || null;
-    case "local_heuristic":
-      return "built-in";
-  }
-}
-
-function tripProviderCooldown(provider: AiProviderId, reason: string, cooldownSec = 300): void {
-  if (provider === "local_heuristic") return;
-  providerCooldowns.set(provider, {
-    untilMs: Date.now() + cooldownSec * 1000,
-    lastError: reason.slice(0, 220),
-  });
+  if (provider === "nvidia") return getNvidiaApiKey();
+  return "built-in";
 }
 
 function isProviderCoolingDown(provider: AiProviderId): { cooling: boolean; remainingSec: number; lastError: string | null } {
-  if (provider === "gemini") {
-    const g = getGeminiQuotaStatus();
-    if (g.generalCoolingDown) {
-      return { cooling: true, remainingSec: g.generalRemainingSec, lastError: g.lastErrorReason };
-    }
-  }
-  const entry = providerCooldowns.get(provider);
-  if (!entry) return { cooling: false, remainingSec: 0, lastError: null };
-  const rem = Math.ceil((entry.untilMs - Date.now()) / 1000);
-  if (rem <= 0) {
-    providerCooldowns.delete(provider);
-    return { cooling: false, remainingSec: 0, lastError: null };
-  }
-  return { cooling: true, remainingSec: rem, lastError: entry.lastError };
+  if (provider === "nvidia") return isNvidiaCoolingDown();
+  return { cooling: false, remainingSec: 0, lastError: null };
 }
 
 let roleStatsCache: Record<AiRoleId, AiRoleRuntimeStat> | null = null;
@@ -420,24 +318,23 @@ function ensureRoleStatsLoaded(): Record<AiRoleId, AiRoleRuntimeStat> {
   const base = createEmptyRoleStats();
   try {
     const db = getRawDb();
-    const row = db
-      .prepare("SELECT value FROM engine_settings WHERE key = ?")
-      .get(STATS_SETTINGS_KEY) as { value?: string } | undefined;
+    const row = db.prepare("SELECT value FROM engine_settings WHERE key = ?").get(STATS_SETTINGS_KEY) as
+      | { value?: string }
+      | undefined;
     if (row?.value) {
       const parsed = JSON.parse(row.value) as Partial<Record<AiRoleId, Partial<AiRoleRuntimeStat>>>;
       for (const roleId of Object.keys(base) as AiRoleId[]) {
-        const s = parsed?.[roleId];
-        if (!s) continue;
-        base[roleId] = {
-          roleId,
-          calls: Number(s.calls || 0),
-          approved: Number(s.approved || 0),
-          rejected: Number(s.rejected || 0),
-          lastRunAt: s.lastRunAt || null,
-          lastProvider: s.lastProvider || null,
-          lastModel: s.lastModel || null,
-          lastSummary: s.lastSummary || null,
-        };
+        if (parsed[roleId]) {
+          const rawProv = String(parsed[roleId]?.lastProvider || "");
+          const safeProv: AiProviderId | null =
+            rawProv === "nvidia" || rawProv === "local_heuristic" ? rawProv : null;
+          base[roleId] = {
+            ...base[roleId],
+            ...parsed[roleId],
+            roleId,
+            lastProvider: safeProv,
+          };
+        }
       }
     }
   } catch {}
@@ -486,31 +383,36 @@ export function getAiRoleConfigs(): Record<AiRoleId, AiRoleConfig> {
   const result: Record<AiRoleId, AiRoleConfig> = structuredClone(DEFAULT_ROLE_CONFIGS);
   try {
     const db = getRawDb();
-    const row = db
-      .prepare("SELECT value FROM engine_settings WHERE key = ?")
-      .get(SETTINGS_KEY) as { value?: string } | undefined;
+    const row = db.prepare("SELECT value FROM engine_settings WHERE key = ?").get(SETTINGS_KEY) as
+      | { value?: string }
+      | undefined;
     if (row?.value) {
-      const saved = JSON.parse(row.value) as Partial<Record<AiRoleId, Partial<AiRoleConfig>>>;
+      const parsed = JSON.parse(row.value) as Partial<Record<AiRoleId, Partial<AiRoleConfig>>>;
       for (const roleId of Object.keys(result) as AiRoleId[]) {
-        const patch = saved?.[roleId];
-        if (!patch) continue;
-        if (patch.primaryProvider && PROVIDER_CATALOG[patch.primaryProvider]) {
-          result[roleId].primaryProvider = patch.primaryProvider;
-        }
-        if (typeof patch.primaryModel === "string" && patch.primaryModel.trim()) {
-          result[roleId].primaryModel = patch.primaryModel.trim();
-        }
-        if (Array.isArray(patch.fallbackChain) && patch.fallbackChain.length > 0) {
-          result[roleId].fallbackChain = patch.fallbackChain.filter((p): p is AiProviderId => Boolean(PROVIDER_CATALOG[p]));
-        }
-        if (typeof patch.enabled === "boolean") {
-          result[roleId].enabled = patch.enabled;
-        }
+        const override = parsed[roleId];
+        if (!override) continue;
+        // Force any legacy non-NVIDIA provider override straight to NVIDIA NIM
+        const prov: AiProviderId =
+          override.primaryProvider === "local_heuristic" ? "local_heuristic" : "nvidia";
+        const model =
+          override.primaryProvider === "nvidia" &&
+          typeof override.primaryModel === "string" &&
+          override.primaryModel.trim().length > 0
+            ? override.primaryModel.trim()
+            : prov === "local_heuristic"
+            ? PROVIDER_CATALOG.local_heuristic.models[0].id
+            : result[roleId].primaryModel;
+
+        result[roleId] = {
+          ...result[roleId],
+          primaryProvider: prov,
+          primaryModel: model,
+          fallbackChain: prov === "local_heuristic" ? ["local_heuristic"] : ["nvidia", "local_heuristic"],
+          enabled: typeof override.enabled === "boolean" ? override.enabled : result[roleId].enabled,
+        };
       }
     }
-  } catch {
-    /* fallback to defaults safely */
-  }
+  } catch {}
   return result;
 }
 
@@ -523,7 +425,10 @@ export function saveAiRoleConfig(
     if (!patch) continue;
     if (patch.primaryProvider && PROVIDER_CATALOG[patch.primaryProvider]) {
       current[roleId].primaryProvider = patch.primaryProvider;
-      const validModels = PROVIDER_CATALOG[patch.primaryProvider].models.map((m) => m.id);
+      const validModels =
+        patch.primaryProvider === "nvidia"
+          ? getActiveNvidiaModels().map((m) => m.id)
+          : PROVIDER_CATALOG[patch.primaryProvider].models.map((m) => m.id);
       if (patch.primaryModel && validModels.includes(patch.primaryModel)) {
         current[roleId].primaryModel = patch.primaryModel;
       } else if (!validModels.includes(current[roleId].primaryModel)) {
@@ -553,6 +458,8 @@ export function saveAiRoleConfig(
 }
 
 export function getProviderAvailabilityList(): ProviderAvailability[] {
+  refreshNvidiaModelsInBackground();
+  const budget = getNvidiaRateBudget();
   return (Object.keys(PROVIDER_CATALOG) as AiProviderId[]).map((provider) => {
     const meta = PROVIDER_CATALOG[provider];
     const configured = Boolean(getEnvKeyForProvider(provider));
@@ -565,47 +472,26 @@ export function getProviderAvailabilityList(): ProviderAvailability[] {
       coolingDown: cd.cooling,
       cooldownRemainingSec: cd.remainingSec,
       lastError: cd.lastError,
-      availableModels: meta.models,
+      availableModels: provider === "nvidia" ? getActiveNvidiaModels() : meta.models,
+      rateLimitPerMin: provider === "nvidia" ? budget.limitPerMin : undefined,
+      remainingThisMin: provider === "nvidia" ? budget.remainingThisMin : undefined,
     };
   });
 }
 
 export function getParallelAiWorkerSlots(): Array<{ provider: AiProviderId; model: string }> {
-  const slots: Array<{ provider: AiProviderId; model: string }> = [];
-  const pushIfReady = (provider: AiProviderId, model: string) => {
-    if (!getEnvKeyForProvider(provider)) return;
-    if (isProviderCoolingDown(provider).cooling) return;
-    slots.push({ provider, model });
-  };
-
-  pushIfReady("gemini", "gemini-4-hydrogen");
-  pushIfReady("openai", "gpt-5-mini");
-  pushIfReady("claude", "claude-sonnet-5-5");
-  pushIfReady("deepseek", "deepseek-chat");
-  pushIfReady("grok", "grok-4-fast");
-
-  if (getEnvKeyForProvider("openrouter") && !isProviderCoolingDown("openrouter").cooling) {
-    for (const m of [
-      "deepseek/deepseek-v4.1-flash",
-      "google/gemini-4-hydrogen",
-      "openai/gpt-5",
-      "anthropic/claude-opus-5",
-      "qwen/qwen4-35b",
-      "meta-llama/llama-4-maverick",
-      "mistralai/mistral-large-instruct",
-      "x-ai/grok-4.1-fast",
-    ]) {
-      slots.push({ provider: "openrouter", model: m });
-    }
+  refreshNvidiaModelsInBackground();
+  if (getEnvKeyForProvider("nvidia") && !isProviderCoolingDown("nvidia").cooling) {
+    return getActiveNvidiaModels()
+      .slice(0, 16)
+      .map((m) => ({ provider: "nvidia" as const, model: m.id }));
   }
-
-  if (slots.length === 0) {
-    slots.push({
+  return [
+    {
       provider: "local_heuristic",
       model: PROVIDER_CATALOG.local_heuristic.models[0].id,
-    });
-  }
-  return slots;
+    },
+  ];
 }
 
 export function getMultiAiRoleDashboardState(): {
@@ -629,138 +515,6 @@ export function getMultiAiRoleDashboardState(): {
   };
 }
 
-async function callSingleProviderJson<T>(
-  provider: AiProviderId,
-  model: string,
-  systemPrompt: string,
-  userPrompt: string,
-  timeoutMs = 9000
-): Promise<T | null> {
-  if (provider === "local_heuristic") return null;
-  const apiKey = getEnvKeyForProvider(provider);
-  if (!apiKey) return null;
-  const cd = isProviderCoolingDown(provider);
-  if (cd.cooling) return null;
-
-  try {
-    if (provider === "gemini") {
-      if (isGeminiQuotaCoolingDown("general")) return null;
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-      });
-      const res = await ai.models.generateContent({
-        model: model || "gemini-4-hydrogen",
-        contents: `${systemPrompt}\n\n${userPrompt}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-        },
-      });
-      const text = (res.text || "").trim();
-      const jsonStr = text.match(/\{[\s\S]*\}/)?.[0] || text;
-      return JSON.parse(jsonStr) as T;
-    }
-
-    if (provider === "claude") {
-      const resp = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model: model || "claude-sonnet-5-5",
-          max_tokens: 700,
-          system: `${systemPrompt} Sadece gecerli JSON dondur.`,
-          messages: [{ role: "user", content: userPrompt }],
-        }),
-      });
-      if (resp.status === 429 || resp.status === 401 || resp.status === 403) {
-        tripProviderCooldown("claude", `HTTP ${resp.status}`, resp.status === 429 ? 300 : 900);
-        return null;
-      }
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as any;
-      const rawText = String(data?.content?.[0]?.text || "");
-      const m = rawText.match(/\{[\s\S]*\}/);
-      return m ? (JSON.parse(m[0]) as T) : null;
-    }
-
-    const endpointMap: Record<"openai" | "openrouter" | "deepseek" | "grok", string> = {
-      openai: "https://api.openai.com/v1/chat/completions",
-      openrouter: "https://openrouter.ai/api/v1/chat/completions",
-      deepseek: "https://api.deepseek.com/chat/completions",
-      grok: "https://api.x.ai/v1/chat/completions",
-    };
-
-    const endpoint = endpointMap[provider];
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    };
-    if (provider === "openrouter") {
-      headers["HTTP-Referer"] = process.env.APP_URL || "https://core-stream-engine.local";
-      headers["X-Title"] = "Core Stream Engine";
-    }
-
-    const candidateModels =
-      provider === "openai"
-        ? Array.from(new Set([model, "gpt-5", "gpt-5-mini"]))
-        : provider === "openrouter"
-        ? Array.from(new Set([model, "openai/gpt-5", "openrouter/auto"]))
-        : [model];
-
-    for (const candidateModel of candidateModels) {
-      for (const useJsonFormat of [true, false]) {
-        const bodyPayload: Record<string, any> = {
-          model: candidateModel,
-          messages: [
-            { role: "system", content: `${systemPrompt} Sadece geçerli JSON döndür.` },
-            { role: "user", content: userPrompt },
-          ],
-        };
-        if (useJsonFormat) {
-          bodyPayload.response_format = { type: "json_object" };
-        }
-
-        const resp = await fetch(endpoint, {
-          method: "POST",
-          signal: AbortSignal.timeout(timeoutMs),
-          headers,
-          body: JSON.stringify(bodyPayload),
-        });
-
-        if (resp.status === 429 || resp.status === 401 || resp.status === 403) {
-          tripProviderCooldown(provider, `HTTP ${resp.status}`, resp.status === 429 ? 300 : 900);
-          return null;
-        }
-        if (resp.ok) {
-          const payload = (await resp.json()) as any;
-          const content = String(payload?.choices?.[0]?.message?.content || "");
-          const m = content.match(/\{[\s\S]*\}/);
-          if (m) return JSON.parse(m[0]) as T;
-          break;
-        }
-        // Only retry without response_format or next fallback model on HTTP 400/404/422
-        if (resp.status !== 400 && resp.status !== 404 && resp.status !== 422) {
-          return null;
-        }
-      }
-    }
-    return null;
-  } catch (err: any) {
-    if (provider === "gemini" && isQuotaOrRateLimitError(err)) {
-      tripGeminiCooldown("general", err);
-    } else if (/429|quota|rate/i.test(String(err?.message || ""))) {
-      tripProviderCooldown(provider, err?.message || "rate limit", 180);
-    }
-    return null;
-  }
-}
-
 export async function runRoleStructuredTask<T>(
   roleId: AiRoleId,
   systemPrompt: string,
@@ -778,32 +532,28 @@ export async function runRoleStructuredTask<T>(
     };
   }
 
-  const orderedProviders: Array<{ provider: AiProviderId; model: string }> = [
-    ...(preferredOverride && preferredOverride.provider !== "local_heuristic" ? [preferredOverride] : []),
-    { provider: roleCfg.primaryProvider, model: roleCfg.primaryModel },
-    ...roleCfg.fallbackChain
-      .filter((p) => p !== roleCfg.primaryProvider)
-      .map((p) => ({
-        provider: p,
-        model:
-          p === "openrouter" && roleCfg.fallbackOpenRouterModel
-            ? roleCfg.fallbackOpenRouterModel
-            : PROVIDER_CATALOG[p].models[0].id,
-      })),
-  ];
+  const targetModel =
+    preferredOverride?.provider === "nvidia" && preferredOverride.model
+      ? preferredOverride.model
+      : roleCfg.primaryProvider === "nvidia"
+      ? roleCfg.primaryModel
+      : NVIDIA_PRIMARY_MODEL;
 
   const skill = getRoleSkillSpec(roleId);
   const governedSystemPrompt = skill.loaded
     ? `[AJAN SKILL DOSYASI: ${skill.fileName}]\n${skill.rules}\n\n[GÖREV TALİMATI]\n${systemPrompt}`
     : systemPrompt;
 
-  for (const step of orderedProviders) {
-    if (step.provider === "local_heuristic") break;
-    if (!getEnvKeyForProvider(step.provider)) continue;
-    const out = await callSingleProviderJson<T>(step.provider, step.model, governedSystemPrompt, userPrompt);
-    if (out) {
-      recordAiRoleExecution(roleId, step.provider, step.model, "neutral");
-      return { data: out, provider: step.provider, model: step.model };
+  if (getEnvKeyForProvider("nvidia") && roleCfg.primaryProvider !== "local_heuristic") {
+    const res = await nvidiaNimChatJson<T>({
+      model: targetModel,
+      systemPrompt: governedSystemPrompt,
+      userPrompt,
+      timeoutMs: 11_000,
+    });
+    if (res) {
+      recordAiRoleExecution(roleId, "nvidia", res.model, "neutral");
+      return { data: res.data, provider: "nvidia", model: res.model };
     }
   }
 
@@ -836,7 +586,6 @@ export async function aiVerifyStreamPreAdmit(
   const url = (candidate.url || "").trim();
   const rawTitle = (candidate.title || "").trim();
 
-  // Hard rule gate: never admit archive.org, GitHub non-media pages, YouTube watch, or SetPlay HTML embeds
   if (isBlockedMediaDomainOrUrl(url, candidate.source, candidate.category) || isNonPlayableEmbedUrl(url)) {
     return {
       approved: false,
@@ -907,7 +656,7 @@ export async function aiVerifyStreamPreAdmit(
         : candidate.category || h.category || "Genel";
     return {
       approved: true,
-      reason: "Doğrudan oynatılabilir akış olarak yerel AI kuralı ile doğrulandı",
+      reason: "Doğrudan oynatılabilir akış olarak yerel kural motoru ile doğrulandı",
       title: h.title || rawTitle || "Doğrulanmış Akış",
       category: finalCat,
       type,
@@ -942,31 +691,30 @@ URL: ${url}
 Kaynak: ${candidate.source || "Bilinmiyor"}
 Referer: ${candidate.referer || "Yok"}
 Kategori ipucu: ${candidate.category || "Yok"}
-Tip ipucu: ${candidate.type || "auto"}
-Cozunurluk: ${candidate.resolution || "Bilinmiyor"} | Bitrate: ${candidate.bitrateKbps ?? "N/A"} kbps
-
-JSON: {"approved": boolean, "reason": string, "title": string, "category": string, "type": "live_tv|movie|series|news|radio", "quality": string, "country": string, "audio_lang": "dublaj|altyazili|yerli|orijinal", "platform_brand": string|null, "confidence": number}`,
+Tip ipucu: ${candidate.type || "Bilinmiyor"}
+Cozunurluk: ${candidate.resolution || "Bilinmiyor"}`,
     heuristicRun,
     candidate.preferredProvider
   );
 
-  const d = res.data;
   const fallback = heuristicRun();
-  const validType = (["live_tv", "movie", "series", "news", "radio"].includes(String(d.type || ""))
-    ? d.type
-    : fallback.type) as StreamPreAdmitVerdict["type"];
-
-  const approved = d.approved !== false;
-  const finalTitle = String(d.title || fallback.title).slice(0, 140);
-  const finalCategory = String(d.category || fallback.category).slice(0, 60);
-  const rawLang = String(d.audio_lang || "").toLowerCase();
+  const d = res.data || fallback;
+  const approved = typeof d.approved === "boolean" ? d.approved : fallback.approved;
+  const validType: StreamPreAdmitVerdict["type"] =
+    d.type === "live_tv" || d.type === "movie" || d.type === "series" || d.type === "radio" || d.type === "news"
+      ? d.type
+      : fallback.type;
+  const finalTitle = String(d.title || fallback.title).trim();
+  const finalCategory = String(d.category || fallback.category).trim();
+  const rawAudio = String(d.audio_lang || fallback.audioLang).toLowerCase();
   const audioLang: VodAudioLang =
-    rawLang === "dublaj" || rawLang === "altyazili" || rawLang === "yerli" || rawLang === "orijinal"
-      ? (rawLang as VodAudioLang)
+    rawAudio === "dublaj" || rawAudio === "altyazili" || rawAudio === "yerli" || rawAudio === "orijinal"
+      ? rawAudio
       : fallback.audioLang;
   const platformBrand =
-    (typeof d.platform_brand === "string" && d.platform_brand.trim() ? d.platform_brand.trim() : null) ||
-    fallback.platformBrand;
+    typeof d.platform_brand === "string" && d.platform_brand.trim() && d.platform_brand !== "null"
+      ? d.platform_brand.trim()
+      : fallback.platformBrand;
 
   recordAiRoleExecution(
     roleId,
@@ -1004,7 +752,12 @@ export async function aiTriageCrawlJobs(
   const prioritySet = new Set<string>();
 
   for (const j of jobs) {
-    if (isBlockedMediaDomainOrUrl(j.url) || /\/(login|register|signup|privacy|terms|contact|about|tag\/|author\/|wp-login)/i.test(j.url)) {
+    const isJunkPath =
+      /\/(login|register|signup|privacy|terms|contact|about|tag\/|author\/|wp-login|tur\/|yil\/|kategori\/|category\/|oyuncular|galeri|biyografi|kesfet|takvim|forum|shorts|account\/|arsiv|tntkisa)/i.test(
+        j.url
+      ) ||
+      (/\/platform\//i.test(j.url) && !/\/(film|dizi|bolum|izle)\//i.test(j.url));
+    if (isBlockedMediaDomainOrUrl(j.url) || isJunkPath) {
       dropSet.add(j.id);
     } else if (/(\.m3u8?|\.mp4|bolum|film|izle|canli)/i.test(j.url)) {
       prioritySet.add(j.id);

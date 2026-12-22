@@ -1,8 +1,8 @@
 ---
 roleId: epg_matcher
 title: EPG & Canlı Kanal Eşleştirici Ajanı
-primaryModel: OpenRouter (google/gemini-4-neon)
-fallbackModels: gemini-4-hydrogen, gpt-5, deepseek-chat, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (google/gemma-3-12b-it)
+fallbackModels: google/gemma-3-4b-it, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

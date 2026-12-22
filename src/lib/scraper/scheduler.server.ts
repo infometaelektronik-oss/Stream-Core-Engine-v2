@@ -11,12 +11,22 @@ import {
   ensureHealthyDbOrRecover,
 } from "../db";
 import { runDiscovery, runWorker, runHealthCheck, runPendingVerification } from "./orchestrator.server";
-import { runTurkishMediaCrawler, runVodWorker, getVodOverviewData } from "./turkish-media-crawler.server";
+import {
+  runTurkishMediaCrawler,
+  runVodWorker,
+  getVodOverviewData,
+  reconcileMovieCrawlQueue,
+  MAX_VOD_QUEUE_BACKLOG,
+} from "./turkish-media-crawler.server";
 import { runAiMaintenanceAgent } from "./ai-agent.server";
 import { syncEpg } from "./epg.server";
 import { runForumCrawler } from "./forum-crawler.server";
 import { runAutonomousTvBroAgent } from "./tvbro-agent.server";
 import { backfillMissingVodPosters } from "./poster-resolver.server";
+import { getJustWatchCatalogSummary, syncJustWatchTrCatalog } from "./justwatch.server";
+import { getCinemetaCatalogSummary, syncCinemetaTopCatalog } from "./cinemeta.server";
+import { runAutonomousEngineCycle } from "./autonomous-engine.server";
+import { runMasterEngineCycle } from "./master-engine.server";
 
 export interface SchedulerIntervals {
   idleSleepMinMs: number;
@@ -32,6 +42,10 @@ export interface SchedulerIntervals {
   tvBroAgentMs: number;
   aiAgentMs: number;
   epgSyncMs: number;
+  justWatchSyncMs: number;
+  cinemetaSyncMs: number;
+  autonomousEngineMs: number;
+  masterEngineMs: number;
   backupMs: number;
 }
 
@@ -218,7 +232,9 @@ function saveAutonomousVodHeartbeat(hb: AutonomousVodHeartbeat): void {
       JSON.stringify(hb),
       new Date().toISOString()
     );
-  } catch {}
+  } catch (err) {
+    console.warn("[Scheduler:heartbeat] Kaydedilemedi:", err instanceof Error ? err.message : String(err));
+  }
 }
 
 let activeVodCyclePromise: Promise<{
@@ -270,12 +286,15 @@ export async function runFullAutonomousVodCycle(opts: {
       const vodOverview = getVodOverviewData();
       const lastFinishedMs = prevHb.lastCycleFinishedAt ? Date.parse(prevHb.lastCycleFinishedAt) : 0;
       const crawlerIntervalMs = cfg.vodCrawlerIntervalMin * 60_000;
+      const canBypassBacklog = Boolean(opts.forceCrawler) && source === "manual";
+      const belowBacklogCap = vodOverview.queuedVodJobs < MAX_VOD_QUEUE_BACKLOG;
       const shouldCrawl =
-        Boolean(opts.forceCrawler) ||
-        source === "cron" ||
-        vodOverview.queuedVodJobs < 25 ||
-        !lastFinishedMs ||
-        Date.now() - lastFinishedMs >= crawlerIntervalMs;
+        canBypassBacklog ||
+        (belowBacklogCap &&
+          (source === "cron" ||
+            vodOverview.queuedVodJobs < 25 ||
+            !lastFinishedMs ||
+            Date.now() - lastFinishedMs >= crawlerIntervalMs));
 
       if (shouldCrawl) {
         const crawlRes = await runTurkishMediaCrawler(opts.maxPages ?? cfg.crawlerMaxPages, { skipAutoWorker: true });
@@ -298,7 +317,14 @@ export async function runFullAutonomousVodCycle(opts: {
         } catch {}
       }
 
-      const workerRes = await runVodWorker(opts.batchSize ?? cfg.workerBatchSize);
+      const dynamicBatch =
+        opts.batchSize ??
+        (vodOverview.queuedVodJobs > 500
+          ? 40
+          : vodOverview.queuedVodJobs > 100
+          ? 28
+          : cfg.workerBatchSize);
+      const workerRes = await runVodWorker(dynamicBatch);
       processedJobs += workerRes.processed || 0;
       streamsAdded += workerRes.streamsFound || 0;
       errorsCount += workerRes.errors || 0;
@@ -382,6 +408,7 @@ export function getConfiguredIntervals(overrides: Partial<SchedulerIntervals> = 
   const vodCfg = getAutonomousVodConfig();
   let adaptivePendingMs = 2 * 60_000;
   let adaptiveVodWorkerMs = vodCfg.vodWorkerIntervalSec * 1000;
+  let adaptiveHealthMs = 5 * 60_000;
   try {
     const db = getRawDb();
     const pendingRow = db
@@ -389,6 +416,15 @@ export function getConfiguredIntervals(overrides: Partial<SchedulerIntervals> = 
       .get() as { c: number } | undefined;
     if (Number(pendingRow?.c || 0) > 10) {
       adaptivePendingMs = 20_000;
+    }
+    const qRow = db
+      .prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'quarantined'")
+      .get() as { c: number } | undefined;
+    const qCount = Number(qRow?.c || 0);
+    if (qCount > 200) {
+      adaptiveHealthMs = 45_000;
+    } else if (qCount > 50) {
+      adaptiveHealthMs = 90_000;
     }
     const vodBacklogRow = db
       .prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'")
@@ -404,13 +440,17 @@ export function getConfiguredIntervals(overrides: Partial<SchedulerIntervals> = 
     vodWorkerMs: overrides.vodWorkerMs ?? numEnv("SCHED_VOD_WORKER_MS", adaptiveVodWorkerMs),
     posterBackfillMs: overrides.posterBackfillMs ?? numEnv("SCHED_POSTER_BACKFILL_MS", 2 * 60_000),
     pendingVerifyMs: overrides.pendingVerifyMs ?? numEnv("SCHED_PENDING_VERIFY_MS", adaptivePendingMs),
-    healthCheckMs: overrides.healthCheckMs ?? numEnv("SCHED_HEALTH_MS", 5 * 60_000),
+    healthCheckMs: overrides.healthCheckMs ?? numEnv("SCHED_HEALTH_MS", adaptiveHealthMs),
     discoverMs: overrides.discoverMs ?? numEnv("SCHED_DISCOVER_MS", 20 * 60_000),
     vodCrawlerMs: overrides.vodCrawlerMs ?? numEnv("SCHED_VOD_CRAWLER_MS", vodCfg.vodCrawlerIntervalMin * 60_000),
     forumCrawlerMs: overrides.forumCrawlerMs ?? numEnv("SCHED_FORUM_CRAWLER_MS", 15 * 60_000),
     tvBroAgentMs: overrides.tvBroAgentMs ?? numEnv("SCHED_TVBRO_AGENT_MS", 12 * 60_000),
     aiAgentMs: overrides.aiAgentMs ?? numEnv("SCHED_AI_AGENT_MS", 45 * 60_000),
     epgSyncMs: overrides.epgSyncMs ?? numEnv("SCHED_EPG_MS", 2 * 3600_000),
+    justWatchSyncMs: overrides.justWatchSyncMs ?? numEnv("SCHED_JUSTWATCH_MS", 60 * 60_000),
+    cinemetaSyncMs: overrides.cinemetaSyncMs ?? numEnv("SCHED_CINEMETA_MS", 60 * 60_000),
+    autonomousEngineMs: overrides.autonomousEngineMs ?? numEnv("SCHED_AUTONOMOUS_ENGINE_MS", 30 * 60_000),
+    masterEngineMs: overrides.masterEngineMs ?? numEnv("SCHED_MASTER_ENGINE_MS", 30 * 60_000),
     backupMs: overrides.backupMs ?? numEnv("SCHED_BACKUP_MS", 5 * 60_000),
   };
 }
@@ -641,6 +681,53 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
   })();
   inFlight.add(workerLoop);
 
+  // Continuous 24/7 VOD & Series queue drain loop (processes backlog non-stop without waiting for 15s/40s ticker)
+  const vodWorkerLoop = (async () => {
+    await interruptibleSleep(5_000);
+    try {
+      const cleaned = reconcileMovieCrawlQueue();
+      if (cleaned.cleanedOembed > 0) {
+        recordSchedulerLog(
+          "ok",
+          "vod_worker",
+          `Kuyruk Temizliği: ${cleaned.cleanedOembed} liste/çöp ve zaten aktif mükerrer kayıt kuyruktan temizlendi.`
+        );
+      }
+    } catch {}
+    while (!stopped) {
+      const vodCfg = getAutonomousVodConfig();
+      if (!vodCfg.enabled) {
+        await interruptibleSleep(20_000);
+        continue;
+      }
+      let qCount = 0;
+      try {
+        const staleCutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+        getRawDb()
+          .prepare(
+            `UPDATE crawl_jobs SET status = 'queued', locked_at = NULL WHERE status = 'running' AND (locked_at IS NULL OR locked_at < ?)`
+          )
+          .run(staleCutoff);
+        qCount = Number(
+          (getRawDb().prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number } | undefined)?.c || 0
+        );
+      } catch {}
+
+      if (qCount > 0 && hasReadyQueuedJobs()) {
+        const dynBatch = qCount > 500 ? 40 : qCount > 100 ? 28 : vodCfg.workerBatchSize;
+        const taskPromise = runExclusive("vod_worker", () => runVodWorker(dynBatch));
+        if (taskPromise) {
+          await taskPromise;
+        }
+        const sleepMs = qCount > 100 ? 1_500 : qCount > 20 ? 4_000 : Math.min(vodCfg.vodWorkerIntervalSec * 1000, 15_000);
+        await interruptibleSleep(sleepMs);
+      } else {
+        await interruptibleSleep(Math.min(vodCfg.vodWorkerIntervalSec * 1000, 30_000));
+      }
+    }
+  })();
+  inFlight.add(vodWorkerLoop);
+
   const scheduleDueTasks = () => {
     if (stopped) return;
     const now = Date.now();
@@ -656,32 +743,13 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
     };
 
     if (vodCfg.enabled) {
-      if (due("vod_worker", intervals.vodWorkerMs, 35_000)) {
-        void runExclusive("vod_worker", async () => {
-          try {
-            const staleCutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString();
-            getRawDb()
-              .prepare(
-                `UPDATE crawl_jobs SET status = 'queued', locked_at = NULL WHERE status = 'running' AND (locked_at IS NULL OR locked_at < ?)`
-              )
-              .run(staleCutoff);
-            const qCount = Number(
-              (getRawDb().prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number } | undefined)?.c || 0
-            );
-            const dynBatch = qCount > 100 ? Math.max(vodCfg.workerBatchSize, 20) : vodCfg.workerBatchSize;
-            return await runVodWorker(dynBatch);
-          } catch {
-            return await runVodWorker(vodCfg.workerBatchSize);
-          }
-        });
-      }
       if (due("vod_crawler", intervals.vodCrawlerMs, 3 * 60_000)) {
         void runExclusive("vod_crawler", () =>
           runFullAutonomousVodCycle({
             source: "scheduler",
             maxPages: vodCfg.crawlerMaxPages,
             batchSize: vodCfg.workerBatchSize,
-            forceCrawler: true,
+            forceCrawler: false,
           })
         );
       }
@@ -699,7 +767,7 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
     if (due("tvbro_agent", intervals.tvBroAgentMs, 4 * 60_000)) {
       void runExclusive("tvbro_agent", () => runAutonomousTvBroAgent({ maxTargets: 2 }));
     }
-    if (due("health", intervals.healthCheckMs, 70_000)) {
+    if (due("health", intervals.healthCheckMs, 25_000)) {
       void runExclusive("health", async () => {
         const summary = await runHealthCheck();
         if (summary.quarantined > 0 || summary.killed > 0 || summary.restored > 0) {
@@ -717,6 +785,38 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
     }
     if (due("epg", intervals.epgSyncMs, 110_000)) {
       void runExclusive("epg", () => syncEpg());
+    }
+    if (due("justwatch_sync", intervals.justWatchSyncMs, 45_000)) {
+      let skipRecent = false;
+      try {
+        const lastIso = getJustWatchCatalogSummary().lastSync?.syncedAt;
+        if (lastIso && now - Date.parse(lastIso) < 20 * 60_000) {
+          lastRunMs.set("justwatch_sync", Date.parse(lastIso));
+          skipRecent = true;
+        }
+      } catch {}
+      if (!skipRecent) {
+        void runExclusive("justwatch_sync", () => syncJustWatchTrCatalog());
+      }
+    }
+    if (due("cinemeta_sync", intervals.cinemetaSyncMs, 65_000)) {
+      let skipRecent = false;
+      try {
+        const lastIso = getCinemetaCatalogSummary().lastSync?.syncedAt;
+        if (lastIso && now - Date.parse(lastIso) < 20 * 60_000) {
+          lastRunMs.set("cinemeta_sync", Date.parse(lastIso));
+          skipRecent = true;
+        }
+      } catch {}
+      if (!skipRecent) {
+        void runExclusive("cinemeta_sync", () => syncCinemetaTopCatalog());
+      }
+    }
+    if (due("autonomous_engine", intervals.autonomousEngineMs, 80_000)) {
+      void runExclusive("autonomous_engine", () => runAutonomousEngineCycle({ limit: 30 }, "scheduler"));
+    }
+    if (due("master_engine", intervals.masterEngineMs, 95_000)) {
+      void runExclusive("master_engine", () => runMasterEngineCycle({ limit: 20 }, "scheduler"));
     }
     if (due("backup", intervals.backupMs, 3.5 * 60_000)) {
       const existingBackups = listDatabaseBackups();

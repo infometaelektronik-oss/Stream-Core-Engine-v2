@@ -610,9 +610,16 @@ export async function upgradeLowResVodStreamsInDb(limit = 20): Promise<VodUpgrad
       : undefined;
 
     if (duplicate) {
-      db.prepare("DELETE FROM autonomous_streams WHERE id = ?").run(row.id);
+      db.prepare(
+        `UPDATE autonomous_streams
+         SET status = 'inactive',
+             is_active = 0,
+             quarantine_reason = 'Daha yüksek kaliteli kopyası bulundu [Nomos Kalkanı: Silinmeden pasife alındı]',
+             updated_at = ?
+         WHERE id = ?`
+      ).run(new Date().toISOString(), row.id);
       removedAudioOrDead++;
-      details.push(`Yinelenen düşük kalite kaldırıldı: ${row.title}`);
+      details.push(`Yinelenen düşük kalite pasife alındı (silinmedi): ${row.title}`);
       continue;
     }
 

@@ -8,6 +8,7 @@ import { applyProxy, loadProxies, pickProxy, reportProxy } from "./proxy.server"
 import { captchaConfigured, detectChallenge, solveChallenge } from "./captcha.server";
 import { extractDomainHost, isDomainCooledDown, recordDomainOutcome } from "@/lib/db";
 import { getPlaywrightCookiesForUrl, getCookieHeaderForUrl } from "./cookie-vault.server";
+import { classifyLocalPageState, recordSiteSkillOutcome } from "./local-skill-browser.server";
 
 // Ported from VyseTV net.dart: DNS-over-HTTPS (Cloudflare + Google) resolver for ISP/DNS-blocked domains
 const dohCache = new Map<string, { ip: string | null; expiresAt: number }>();
@@ -514,6 +515,17 @@ export async function smartFetch(url: string, opts: SmartOptions = {}): Promise<
       recordDomainOutcome(domain, "success");
       return pwRes;
     }
+  }
+
+  // Local skill telemetry (zero external servers, zero human pause)
+  if (opts.kind === "document") {
+    const localState = classifyLocalPageState(last?.status ?? 0, last?.text);
+    recordSiteSkillOutcome({
+      urlOrDomain: url,
+      strategy: last?.profile === "playwright-chromium" ? "playwright_dom" : "http_static",
+      state: localState,
+      ms: totalUrlMs,
+    });
   }
 
   // Record URL-level final telemetry ONCE per smartFetch call (2.2)

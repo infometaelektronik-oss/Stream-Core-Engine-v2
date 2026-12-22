@@ -1164,6 +1164,7 @@ function initSchema(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS idx_streams_priority ON autonomous_streams(priority DESC);
     CREATE INDEX IF NOT EXISTS idx_streams_type ON autonomous_streams(type);
     CREATE INDEX IF NOT EXISTS idx_streams_failover ON autonomous_streams(failover_group);
+    CREATE INDEX IF NOT EXISTS idx_streams_source_website_norm ON autonomous_streams(rtrim(lower(coalesce(source_website, '')), '/')) WHERE status = 'active';
 
     CREATE TABLE IF NOT EXISTS discovery_queries (
       id TEXT PRIMARY KEY,
@@ -1353,6 +1354,77 @@ function initSchema(db: DatabaseSync) {
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
     CREATE INDEX IF NOT EXISTS idx_reliability_score ON source_reliability(score DESC);
+
+    CREATE TABLE IF NOT EXISTS core_stream_sources (
+      id TEXT PRIMARY KEY,
+      url TEXT NOT NULL UNIQUE,
+      protocol TEXT NOT NULL,
+      status TEXT NOT NULL,
+      metadata_json TEXT NOT NULL,
+      provider TEXT,
+      discovered_at TEXT NOT NULL,
+      last_checked_at TEXT,
+      last_error TEXT,
+      health_score INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_css_status ON core_stream_sources(status);
+    CREATE INDEX IF NOT EXISTS idx_css_protocol ON core_stream_sources(protocol);
+    CREATE INDEX IF NOT EXISTS idx_css_health ON core_stream_sources(health_score DESC);
+    CREATE INDEX IF NOT EXISTS idx_css_discovered ON core_stream_sources(discovered_at DESC);
+
+    CREATE TABLE IF NOT EXISTS core_stream_engine_runs (
+      id TEXT PRIMARY KEY,
+      query_json TEXT NOT NULL,
+      discovered INTEGER NOT NULL DEFAULT 0,
+      validated INTEGER NOT NULL DEFAULT 0,
+      valid INTEGER NOT NULL DEFAULT 0,
+      unavailable INTEGER NOT NULL DEFAULT 0,
+      restricted INTEGER NOT NULL DEFAULT 0,
+      errors INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'manual',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cser_created ON core_stream_engine_runs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS master_media_sources (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      channel_name TEXT,
+      category TEXT,
+      country TEXT,
+      language TEXT,
+      access_tier TEXT NOT NULL DEFAULT 'UNKNOWN',
+      protocol TEXT NOT NULL DEFAULT 'UNKNOWN',
+      stream_url TEXT,
+      metadata_url TEXT,
+      epg_id TEXT,
+      drm TEXT NOT NULL DEFAULT 'UNKNOWN',
+      source_name TEXT,
+      authorized INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      last_error TEXT,
+      last_checked_at INTEGER,
+      discovered_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_mms_stream_url ON master_media_sources(stream_url) WHERE stream_url IS NOT NULL AND stream_url != '';
+    CREATE INDEX IF NOT EXISTS idx_mms_status ON master_media_sources(status);
+    CREATE INDEX IF NOT EXISTS idx_mms_access_tier ON master_media_sources(access_tier);
+    CREATE INDEX IF NOT EXISTS idx_mms_drm ON master_media_sources(drm);
+    CREATE INDEX IF NOT EXISTS idx_mms_protocol ON master_media_sources(protocol);
+
+    CREATE TABLE IF NOT EXISTS master_agent_runs (
+      id TEXT PRIMARY KEY,
+      agent TEXT NOT NULL,
+      discovered INTEGER NOT NULL DEFAULT 0,
+      processed INTEGER NOT NULL DEFAULT 0,
+      errors_json TEXT NOT NULL DEFAULT '[]',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      trigger_source TEXT NOT NULL DEFAULT 'manual',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mar_created ON master_agent_runs(created_at DESC);
   `);
 
   try {
@@ -1439,6 +1511,8 @@ function initSchema(db: DatabaseSync) {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_active_url
         ON crawl_jobs(url)
         WHERE status IN ('queued', 'running');
+      CREATE INDEX IF NOT EXISTS idx_jobs_status_retry
+        ON crawl_jobs(status, next_retry_at, created_at);
     `);
   } catch {}
 }
@@ -3724,7 +3798,7 @@ export function getScrapingSkillsStatus() {
   const db = getRawDb();
   const cookieCount = (db.prepare("SELECT count(*) as c FROM domain_cookies").get() as { c: number })?.c || 0;
   const activeProxyCount = (db.prepare("SELECT count(*) as c FROM proxies WHERE active = 1").get() as { c: number })?.c || 0;
-  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const hasNvidia = Boolean(process.env.NVIDIA_API_KEY?.trim() || process.env.NVIDIA_NIM_API_KEY?.trim());
   const hasCaptcha = Boolean(process.env.CAPTCHA_API_KEY?.trim());
 
   return [
@@ -3757,11 +3831,11 @@ export function getScrapingSkillsStatus() {
       metric: "7/24 Aktif Tünel",
     },
     {
-      id: "skill_gemini_grounding",
-      name: "Gemini 4 Hydrogen URL Context & Google Grounding",
-      status: hasGemini ? ("active" as const) : ("standby" as const),
-      detail: "Resmi yayıncı akış sayfalarını ve güncel dizi bölüm dizinlerini yapay zeka ile doğrular.",
-      metric: hasGemini ? "Gemini 4 Bağlı" : "Heuristik Yedek",
+      id: "skill_nvidia_nim",
+      name: "NVIDIA NIM Yapay Zeka Motoru (40 İstek/dk)",
+      status: hasNvidia ? ("active" as const) : ("standby" as const),
+      detail: "Resmi yayıncı akış sayfalarını, VOD sınıflandırmasını ve kuyruk triyajını yalnızca NVIDIA NIM modelleriyle yürütür.",
+      metric: hasNvidia ? "NVIDIA NIM Aktif" : "NVIDIA_API_KEY Gerekli",
     },
     {
       id: "skill_proxy_rotation",
@@ -4460,47 +4534,41 @@ export function autoDeleteDeadStream(opts: {
     .prepare("SELECT id, title, type, category, stream_url FROM autonomous_streams WHERE id = ? LIMIT 1")
     .get(opts.id) as { id: string; title: string; type?: string; category?: string; stream_url: string } | undefined;
 
-  if (!row) return { deleted: false };
+  if (!row) return { deleted: false, quarantined: false };
 
   const nowIso = new Date().toISOString();
+  const nextStatus = opts.classification === "kesin_olu" ? "inactive" : "quarantined";
+  const safeReason = `${opts.reason} [Nomos Kalkanı: Silinmeden korundu]`;
   withTransaction(db, () => {
     db.prepare(
-      `INSERT INTO deleted_streams_log (id, stream_id, title, type, category, stream_url, reason, classification, http_status, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      crypto.randomUUID(),
-      row.id,
-      row.title || "Bilinmeyen Yayın",
-      row.type || null,
-      row.category || null,
-      row.stream_url,
-      opts.reason,
-      opts.classification,
-      opts.httpStatus ?? null,
-      nowIso
-    );
-
-    db.prepare("DELETE FROM autonomous_streams WHERE id = ?").run(row.id);
+      `UPDATE autonomous_streams
+       SET status = ?,
+           is_active = 0,
+           quarantine_reason = ?,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(nextStatus, safeReason, nowIso, row.id);
 
     db.prepare(
       "INSERT INTO scraper_logs (level, phase, message, meta, created_at) VALUES (?, ?, ?, ?, ?)"
     ).run(
-      "warn",
-      "auto_prune",
-      `Ölü yayın otomatik silindi [${opts.classification}]: ${row.title} (${opts.reason})`,
+      "info",
+      "nomos_guard",
+      `Otomatik silme engellendi (Nomos Kalkanı) — ${nextStatus} yapıldı [${opts.classification}]: ${row.title} (${opts.reason})`,
       JSON.stringify({
         streamId: row.id,
         streamUrl: row.stream_url,
         classification: opts.classification,
         httpStatus: opts.httpStatus ?? null,
-        reason: opts.reason,
-        deletedAt: nowIso,
+        reason: safeReason,
+        preserved: true,
+        updatedAt: nowIso,
       }),
       nowIso
     );
   });
 
-  return { deleted: true, title: row.title, streamUrl: row.stream_url };
+  return { deleted: false, quarantined: true, title: row.title, streamUrl: row.stream_url };
 }
 
 export function updateStreamItem(data: { id: string; priority?: number; status?: string; remove?: boolean }) {

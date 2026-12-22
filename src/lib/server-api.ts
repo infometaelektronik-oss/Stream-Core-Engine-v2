@@ -50,6 +50,7 @@ import {
   getAiEngineStatus,
   generateAutonomousDiscoveryQueries,
 } from "./scraper/nlp.server";
+import { runNvidiaNimSmokeCheck } from "./scraper/nvidia-nim.server";
 import { getSmartStreamHeaders } from "./scraper/smart-referrer";
 import { computeSpgXSpHeader } from "./scraper/regex.server";
 import {
@@ -87,6 +88,38 @@ import {
 import { getMultiAiRoleDashboardState, saveAiRoleConfig } from "./scraper/ai-router.server";
 import { runForumCrawler } from "./scraper/forum-crawler.server";
 import { runAutonomousTvBroAgent, getTvBroEngineStatus } from "./scraper/tvbro-agent.server";
+import {
+  getJustWatchCatalogSummary,
+  listJustWatchCatalog,
+  syncJustWatchTrCatalog,
+  type JustWatchMediaType,
+} from "./scraper/justwatch.server";
+import {
+  getCinemetaCatalogSummary,
+  listCinemetaCatalog,
+  syncCinemetaTopCatalog,
+  type CinemetaMediaType,
+} from "./scraper/cinemeta.server";
+import {
+  getAutonomousEngineStatus,
+  listAutonomousEngineSources,
+  runAutonomousEngineCycle,
+  validateAutonomousSource,
+} from "./scraper/autonomous-engine.server";
+import type { MediaCategory, SourceProtocol, SourceStatus } from "../../CORE_STREAM_AUTONOMOUS_ENGINE";
+import {
+  analyzeManifestDrm,
+  getMasterEngineStatus,
+  listMasterEngineSources,
+  runMasterEngineCycle,
+  runMasterMonitorCycle,
+} from "./scraper/master-engine.server";
+import type {
+  AccessTier,
+  DRMSystem,
+  SourceStatus as MasterSourceStatus,
+  StreamProtocol as MasterStreamProtocol,
+} from "../../CORE_STREAM_AUTONOMOUS_MASTER";
 
 const execFileAsync = promisify(execFile);
 
@@ -1247,7 +1280,7 @@ export async function handleConsoleAiResolveStream(req: Request, res: Response) 
     db.prepare("INSERT INTO scraper_logs (level, phase, message, created_at) VALUES (?, ?, ?, ?)").run(
       "ok",
       "ai",
-      `Gemini AI: "${stream.title}" → "${resolved.title}" [${resolved.category} / ${resolved.quality}]`,
+      `NVIDIA NIM: "${stream.title}" → "${resolved.title}" [${resolved.category} / ${resolved.quality}]`,
       now
     );
 
@@ -1313,7 +1346,7 @@ export async function handleConsoleAiResolveBatch(req: Request, res: Response) {
     db.prepare("INSERT INTO scraper_logs (level, phase, message, created_at) VALUES (?, ?, ?, ?)").run(
       "ok",
       "ai",
-      `Gemini 4 Hydrogen: ${updatedCount} adet bilinmeyen akış yapay zeka ile başarıyla isimlendirildi ve sınıflandırıldı.`,
+      `NVIDIA NIM: ${updatedCount} adet bilinmeyen akış yapay zeka ile başarıyla isimlendirildi ve sınıflandırıldı.`,
       now
     );
 
@@ -2410,7 +2443,7 @@ export function handleConsoleVodCookiesDelete(req: Request, res: Response) {
 }
 
 // ----------------------------------------------------
-// Tri-Agent AI Consortium Handlers (Gemini + ChatGPT + Claude)
+// Tri-Agent AI Consortium Handlers (NVIDIA NIM: Nemotron 3 Ultra 550B + Kimi K3.1 Pro + Qwen 4 35B)
 // ----------------------------------------------------
 
 export async function handleConsoleTriResolveStream(req: Request, res: Response) {
@@ -2575,8 +2608,17 @@ export function handleConsolePurgePassiveStreams(req: Request, res: Response) {
     const db = getRawDb();
 
     if (allHardFailed) {
-      const info = db.prepare("DELETE FROM autonomous_streams WHERE failure_count >= 3").run();
-      res.json({ ok: true, purgedCount: info.changes });
+      const info = db
+        .prepare(
+          `UPDATE autonomous_streams
+           SET status = 'inactive',
+               is_active = 0,
+               quarantine_reason = '3+ başarısız kontrol [Nomos Kalkanı: Toplu silme engellendi, pasife alındı]',
+               updated_at = ?
+           WHERE failure_count >= 3 AND status != 'inactive'`
+        )
+        .run(new Date().toISOString());
+      res.json({ ok: true, purgedCount: info.changes, softDisabled: true });
       return;
     }
 
@@ -2875,7 +2917,7 @@ export async function handleDownloadGitBundle(_req: Request, res: Response) {
 }
 
 // ----------------------------------------------------
-// Crawl Queue Inspector & Gemini 4 Hydrogen AI Endpoints
+// Crawl Queue Inspector & NVIDIA NIM AI Endpoints
 // ----------------------------------------------------
 
 export function handleConsoleJobs(req: Request, res: Response) {
@@ -2919,6 +2961,16 @@ export function handleConsoleAiStatus(_req: Request, res: Response) {
   }
 }
 
+export async function handleConsoleAiNimSmokeCheck(req: Request, res: Response) {
+  try {
+    const runChatProbe = req.query.chat !== "0";
+    const result = await runNvidiaNimSmokeCheck({ runChatProbe });
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "NVIDIA NIM smoke-check çalıştırılamadı." });
+  }
+}
+
 export async function handleConsoleAiGenerateQueries(req: Request, res: Response) {
   try {
     const db = getRawDb();
@@ -2949,23 +3001,23 @@ export async function handleConsoleAiGenerateQueries(req: Request, res: Response
 
     db.prepare(`
       INSERT INTO scraper_logs (level, phase, message, created_at)
-      VALUES ('ok', 'gemini_ai', ?, ?)
-    `).run(`Gemini 4 Hydrogen: ${generated.length} otonom keşif sorgusu üretildi (${inserted} yeni eklendi).`, nowIso);
+      VALUES ('ok', 'nvidia_nim', ?, ?)
+    `).run(`NVIDIA NIM: ${generated.length} otonom keşif sorgusu üretildi (${inserted} yeni eklendi).`, nowIso);
 
     res.json({
       ok: true,
-      model: "gemini-4-hydrogen",
+      model: "nvidia/nemotron-3.5-lightning-30b-a3b",
       generated,
       inserted,
     });
   } catch (err: any) {
     const msg = String(err?.message || "");
-    const isConfigErr = msg.includes("GEMINI_API_KEY");
-    const isQuotaErr = /429|RESOURCE_EXHAUSTED|kota/i.test(msg);
+    const isConfigErr = msg.includes("NVIDIA_API_KEY");
+    const isQuotaErr = /429|RESOURCE_EXHAUSTED|kota|hız sınırı/i.test(msg);
     res.status(isConfigErr ? 400 : isQuotaErr ? 429 : 502).json({
       ok: false,
-      model: "gemini-4-hydrogen",
-      error: msg || "Gemini 4 Hydrogen sorgu üretimi başarısız oldu.",
+      model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      error: msg || "NVIDIA NIM sorgu üretimi başarısız oldu.",
     });
   }
 }
@@ -3641,6 +3693,243 @@ export async function handleConsoleVodResolvePosters(req: Request, res: Response
     res.json({ ok: true, ...result });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err?.message || "Poster çözümleme hatası." });
+  }
+}
+
+export function handleConsoleJustWatch(req: Request, res: Response) {
+  try {
+    const rawType = typeof req.query.mediaType === "string" ? req.query.mediaType.trim().toLowerCase() : "";
+    const mediaType: JustWatchMediaType | undefined =
+      rawType === "movie" || rawType === "series" || rawType === "episode" ? rawType : undefined;
+    const rawProvider = typeof req.query.providerCode === "string" ? req.query.providerCode.trim().slice(0, 20) : "";
+    const providerCode = rawProvider && /^[a-z0-9_-]+$/i.test(rawProvider) ? rawProvider : undefined;
+    const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 120) : undefined;
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+
+    const summary = getJustWatchCatalogSummary();
+    const items = listJustWatchCatalog({ mediaType, providerCode, search, limit, offset });
+    res.json({ ok: true, summary, items, limit, offset });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "JustWatch kataloğu okunamadı." });
+  }
+}
+
+export async function handleConsoleJustWatchSync(req: Request, res: Response) {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const clamp = (v: unknown, min: number, max: number): number | undefined => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= min ? Math.min(max, Math.round(n)) : undefined;
+    };
+    const summary = await syncJustWatchTrCatalog({
+      maxJfbMoviePages: clamp(body.maxJfbMoviePages, 1, 20),
+      maxJfbShowPages: clamp(body.maxJfbShowPages, 1, 10),
+      maxPopularMoviePages: clamp(body.maxPopularMoviePages, 1, 10),
+      maxPopularShowPages: clamp(body.maxPopularShowPages, 1, 5),
+    });
+    invalidateApiReadCache();
+    res.json({ ok: summary.ok, summary });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "JustWatch senkronizasyonu başarısız." });
+  }
+}
+
+export function handleConsoleCinemeta(req: Request, res: Response) {
+  try {
+    const rawType = typeof req.query.mediaType === "string" ? req.query.mediaType.trim().toLowerCase() : "";
+    const mediaType: CinemetaMediaType | undefined =
+      rawType === "movie" || rawType === "series" || rawType === "episode" ? rawType : undefined;
+    const genre = typeof req.query.genre === "string" ? req.query.genre.trim().slice(0, 40) : undefined;
+    const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 120) : undefined;
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+
+    const summary = getCinemetaCatalogSummary();
+    const items = listCinemetaCatalog({ mediaType, genre, search, limit, offset });
+    res.json({ ok: true, summary, items, limit, offset });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Cinemeta kataloğu okunamadı." });
+  }
+}
+
+export async function handleConsoleCinemetaSync(req: Request, res: Response) {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const clamp = (v: unknown, min: number, max: number): number | undefined => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= min ? Math.min(max, Math.round(n)) : undefined;
+    };
+    const summary = await syncCinemetaTopCatalog({
+      maxMoviePages: clamp(body.maxMoviePages, 1, 20),
+      maxSeriesPages: clamp(body.maxSeriesPages, 1, 12),
+    });
+    invalidateApiReadCache();
+    res.json({ ok: summary.ok, summary });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Cinemeta senkronizasyonu başarısız." });
+  }
+}
+
+const VALID_ENGINE_STATUSES = new Set<SourceStatus>(["discovered", "valid", "unavailable", "restricted", "invalid", "error"]);
+const VALID_ENGINE_PROTOCOLS = new Set<SourceProtocol>(["http", "https", "hls", "dash", "m3u", "rtmp", "magnet", "unknown"]);
+const VALID_ENGINE_CATEGORIES = new Set<MediaCategory>([
+  "movie",
+  "series",
+  "anime",
+  "live-tv",
+  "radio",
+  "music",
+  "podcast",
+  "sports",
+  "news",
+  "documentary",
+  "education",
+  "unknown",
+]);
+
+export async function handleConsoleAutonomousEngineStatus(_req: Request, res: Response) {
+  try {
+    const status = await getAutonomousEngineStatus();
+    res.json(status);
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Otonom motor durumu alınamadı." });
+  }
+}
+
+export async function handleConsoleAutonomousEngineSources(req: Request, res: Response) {
+  try {
+    const rawStatus = typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : "";
+    const status = VALID_ENGINE_STATUSES.has(rawStatus as SourceStatus) ? (rawStatus as SourceStatus) : undefined;
+    const rawProtocol = typeof req.query.protocol === "string" ? req.query.protocol.trim().toLowerCase() : "";
+    const protocol = VALID_ENGINE_PROTOCOLS.has(rawProtocol as SourceProtocol) ? (rawProtocol as SourceProtocol) : undefined;
+    const rawCategory = typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "";
+    const category = VALID_ENGINE_CATEGORIES.has(rawCategory as MediaCategory) ? (rawCategory as MediaCategory) : undefined;
+    const rawProvider = typeof req.query.provider === "string" ? req.query.provider.trim().slice(0, 60) : "";
+    const provider = rawProvider && /^[a-z0-9_-]+$/i.test(rawProvider) ? rawProvider : undefined;
+    const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 120) : undefined;
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+
+    const data = await listAutonomousEngineSources({ status, protocol, category, provider, search, limit, offset });
+    res.json({ ok: true, ...data, limit, offset });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Kaynaklar okunamadı." });
+  }
+}
+
+export async function handleConsoleAutonomousEngineRun(req: Request, res: Response) {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawCategory = typeof body.category === "string" ? body.category.trim().toLowerCase() : "";
+    const category = VALID_ENGINE_CATEGORIES.has(rawCategory as MediaCategory) ? (rawCategory as MediaCategory) : undefined;
+    const result = await runAutonomousEngineCycle(
+      {
+        query: typeof body.query === "string" ? body.query.trim().slice(0, 120) : undefined,
+        category,
+        language: typeof body.language === "string" ? body.language.trim().slice(0, 16) : undefined,
+        country: typeof body.country === "string" ? body.country.trim().slice(0, 16) : undefined,
+        limit: Math.max(1, Math.min(80, Number(body.limit) || 30)),
+      },
+      "api"
+    );
+    invalidateApiReadCache();
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Otonom motor çalıştırılamadı." });
+  }
+}
+
+export async function handleConsoleAutonomousEngineValidate(req: Request, res: Response) {
+  try {
+    const sourceId = typeof req.body?.sourceId === "string" ? req.body.sourceId.trim().slice(0, 128) : "";
+    if (!sourceId) {
+      res.status(400).json({ ok: false, error: "sourceId zorunludur." });
+      return;
+    }
+    const validation = await validateAutonomousSource(sourceId);
+    invalidateApiReadCache();
+    res.json({ ok: true, validation });
+  } catch (err: any) {
+    res.status(404).json({ ok: false, error: err?.message || "Kaynak doğrulanamadı." });
+  }
+}
+
+const VALID_MASTER_STATUSES = new Set<MasterSourceStatus>(["ACTIVE", "INACTIVE", "PENDING", "RESTRICTED", "ERROR"]);
+const VALID_MASTER_TIERS = new Set<AccessTier>(["FREE", "PREMIUM", "UNKNOWN"]);
+const VALID_MASTER_DRM = new Set<DRMSystem>(["WIDEVINE", "PLAYREADY", "FAIRPLAY", "CLEARKEY", "UNKNOWN", "NONE"]);
+const VALID_MASTER_PROTOCOLS = new Set<MasterStreamProtocol>(["HLS", "DASH", "M3U8", "UNKNOWN"]);
+
+export async function handleConsoleMasterEngineStatus(_req: Request, res: Response) {
+  try {
+    const status = await getMasterEngineStatus();
+    res.json(status);
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Master Engine durumu alınamadı." });
+  }
+}
+
+export async function handleConsoleMasterEngineSources(req: Request, res: Response) {
+  try {
+    const rawStatus = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
+    const status = VALID_MASTER_STATUSES.has(rawStatus as MasterSourceStatus) ? (rawStatus as MasterSourceStatus) : undefined;
+    const rawTier = typeof req.query.accessTier === "string" ? req.query.accessTier.trim().toUpperCase() : "";
+    const accessTier = VALID_MASTER_TIERS.has(rawTier as AccessTier) ? (rawTier as AccessTier) : undefined;
+    const rawDrm = typeof req.query.drm === "string" ? req.query.drm.trim().toUpperCase() : "";
+    const drm = VALID_MASTER_DRM.has(rawDrm as DRMSystem) ? (rawDrm as DRMSystem) : undefined;
+    const rawProto = typeof req.query.protocol === "string" ? req.query.protocol.trim().toUpperCase() : "";
+    const protocol = VALID_MASTER_PROTOCOLS.has(rawProto as MasterStreamProtocol) ? (rawProto as MasterStreamProtocol) : undefined;
+    const category = typeof req.query.category === "string" ? req.query.category.trim().slice(0, 40) : undefined;
+    const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 120) : undefined;
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+
+    const data = await listMasterEngineSources({ status, accessTier, drm, protocol, category, search, limit, offset });
+    res.json({ ok: true, ...data, limit, offset });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Master kaynaklar okunamadı." });
+  }
+}
+
+export async function handleConsoleMasterEngineRun(req: Request, res: Response) {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = await runMasterEngineCycle(
+      {
+        query: typeof body.query === "string" ? body.query.trim().slice(0, 120) : undefined,
+        category: typeof body.category === "string" ? body.category.trim().slice(0, 40) : undefined,
+        country: typeof body.country === "string" ? body.country.trim().slice(0, 16) : undefined,
+        language: typeof body.language === "string" ? body.language.trim().slice(0, 16) : undefined,
+        limit: Math.max(1, Math.min(40, Number(body.limit) || 15)),
+      },
+      "api"
+    );
+    invalidateApiReadCache();
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Master Engine çalıştırılamadı." });
+  }
+}
+
+export async function handleConsoleMasterEngineMonitor(_req: Request, res: Response) {
+  try {
+    const result = await runMasterMonitorCycle("api");
+    invalidateApiReadCache();
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Master Engine izleme turu başarısız." });
+  }
+}
+
+export async function handleConsoleMasterEngineDrmAnalyze(req: Request, res: Response) {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const manifest = typeof body.manifest === "string" ? body.manifest : undefined;
+    const url = typeof body.url === "string" ? body.url.trim() : undefined;
+    const analysis = await analyzeManifestDrm({ manifest, url });
+    res.json(analysis);
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err?.message || "Manifest DRM analizi başarısız." });
   }
 }
 

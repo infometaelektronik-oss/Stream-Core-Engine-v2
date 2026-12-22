@@ -11,24 +11,31 @@ import {
   aiPlanTvBroNavigation,
   type AiRoleId,
 } from "./ai-router.server";
+import { autoDeleteDeadStream, getRawDb } from "../db";
+import { NOMOS_ZERO_DELETE_POLICY, evaluateAutonomousAction } from "./nomos-guard";
 
-test("role configs expose all 12 operational AI roles with distinct specialized models, bound skill files, and persist updates", () => {
+test("role configs expose all 12 operational AI roles backed exclusively by NVIDIA NIM (plus local heuristic fallback)", () => {
   const defaults = getAiRoleConfigs();
-  assert.ok(defaults.catalog_audit);
-  assert.ok(defaults.active_guard);
-  assert.ok(defaults.queue_worker);
-  assert.ok(defaults.pending_verify);
-  assert.ok(defaults.forum_validator);
-  assert.ok(defaults.tvbro_playwright);
-  assert.ok(defaults.vod_classifier);
-  assert.ok(defaults.discovery_planner);
-  assert.ok(defaults.dead_stream_doctor);
-  assert.ok(defaults.epg_matcher);
-  assert.ok(defaults.playlist_surgeon);
-  assert.ok(defaults.quality_shield);
-
-  const distinctModels = new Set(Object.values(defaults).map((r) => `${r.primaryProvider}:${r.primaryModel}`));
-  assert.equal(distinctModels.size, 12);
+  const roleIds: AiRoleId[] = [
+    "catalog_audit",
+    "active_guard",
+    "queue_worker",
+    "pending_verify",
+    "forum_validator",
+    "tvbro_playwright",
+    "vod_classifier",
+    "discovery_planner",
+    "dead_stream_doctor",
+    "epg_matcher",
+    "playlist_surgeon",
+    "quality_shield",
+  ];
+  for (const id of roleIds) {
+    assert.ok(defaults[id], `Missing role ${id}`);
+    assert.equal(defaults[id].primaryProvider, "nvidia", `Role ${id} must use nvidia exclusively`);
+    assert.ok(defaults[id].fallbackChain.includes("nvidia"));
+    assert.ok(defaults[id].fallbackChain.includes("local_heuristic"));
+  }
 
   for (const roleId of Object.keys(defaults) as AiRoleId[]) {
     const spec = getRoleSkillSpec(roleId);
@@ -40,13 +47,47 @@ test("role configs expose all 12 operational AI roles with distinct specialized 
   assert.equal(dash.roles.length, 12);
   assert.ok(dash.roles.every((r) => Boolean(r.skillFile) && r.skillLoaded === true));
 
+  // Verify legacy non-NVIDIA provider records in DB are automatically migrated to nvidia
+  const db = getRawDb();
+  const savedRow = db
+    .prepare("SELECT value FROM engine_settings WHERE key = 'ai_role_routing_config'")
+    .get() as { value?: string } | undefined;
+  try {
+    db.prepare(
+      "INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('ai_role_routing_config', ?, ?)"
+    ).run(
+      JSON.stringify({
+        forum_validator: { primaryProvider: "openai", primaryModel: "gpt-5", enabled: true },
+        catalog_audit: { primaryProvider: "claude", primaryModel: "claude-sonnet-5-5", enabled: true },
+        queue_worker: { primaryProvider: "gemini", primaryModel: "gemini-helium", enabled: true },
+      }),
+      new Date().toISOString()
+    );
+    const migrated = getAiRoleConfigs();
+    assert.equal(migrated.forum_validator.primaryProvider, "nvidia");
+    assert.equal(migrated.catalog_audit.primaryProvider, "nvidia");
+    assert.equal(migrated.queue_worker.primaryProvider, "nvidia");
+  } finally {
+    if (savedRow?.value) {
+      db.prepare(
+        "INSERT OR REPLACE INTO engine_settings (key, value, updated_at) VALUES ('ai_role_routing_config', ?, ?)"
+      ).run(savedRow.value, new Date().toISOString());
+    } else {
+      db.prepare("DELETE FROM engine_settings WHERE key = 'ai_role_routing_config'").run();
+    }
+  }
+
   const originalForum = structuredClone(defaults.forum_validator);
   try {
     const updated = saveAiRoleConfig({
-      forum_validator: { primaryProvider: "openai", primaryModel: "gpt-5", enabled: true },
+      forum_validator: {
+        primaryProvider: "nvidia",
+        primaryModel: "moonshotai/kimi-k3.1-pro",
+        enabled: true,
+      },
     });
-    assert.equal(updated.forum_validator.primaryProvider, "openai");
-    assert.equal(updated.forum_validator.primaryModel, "gpt-5");
+    assert.equal(updated.forum_validator.primaryProvider, "nvidia");
+    assert.equal(updated.forum_validator.primaryModel, "moonshotai/kimi-k3.1-pro");
   } finally {
     saveAiRoleConfig({
       forum_validator: {
@@ -59,11 +100,12 @@ test("role configs expose all 12 operational AI roles with distinct specialized 
   }
 
   const providers = getProviderAvailabilityList();
+  const providerIds = providers.map((p) => p.provider).sort();
+  assert.deepEqual(providerIds, ["local_heuristic", "nvidia"]);
+  const nvidiaMeta = providers.find((p) => p.provider === "nvidia");
+  assert.ok(nvidiaMeta && nvidiaMeta.availableModels.length >= 10);
+  assert.equal(nvidiaMeta.rateLimitPerMin, 40);
   assert.ok(providers.some((p) => p.provider === "local_heuristic" && p.configured));
-  assert.ok(providers.some((p) => p.provider === "claude"));
-  assert.ok(providers.some((p) => p.provider === "openai"));
-  assert.ok(providers.some((p) => p.provider === "openrouter" && p.availableModels.length >= 12));
-  assert.ok(providers.some((p) => p.provider === "gemini"));
 });
 
 test("aiVerifyStreamPreAdmit rejects archive.org, trailers, and embed traps while approving valid streams", async () => {
@@ -117,4 +159,43 @@ test("aiPlanTvBroNavigation selects playable watch links and filters out blocked
   ]);
   assert.ok(!plan.targetUrls.some((u) => u.includes("archive.org")));
   assert.ok(plan.targetUrls.includes("https://example-portal.tv/film-izle-1080p"));
+});
+
+test("Nomos zero-delete guardrail blocks autonomous deletions and assigns flagship 550B model to discovery", () => {
+  const decision = evaluateAutonomousAction("delete_stream");
+  assert.equal(decision.allowed, false);
+  assert.equal(decision.substituteAction, "quarantine_stream");
+  assert.equal(NOMOS_ZERO_DELETE_POLICY.allowAutonomousStreamDelete, false);
+  assert.equal(NOMOS_ZERO_DELETE_POLICY.leadDiscoveryModel, "nvidia/nemotron-3-ultra-550b-a55b");
+
+  const roles = getAiRoleConfigs();
+  assert.equal(roles.discovery_planner.primaryModel, "nvidia/nemotron-3-ultra-550b-a55b");
+
+  // Verify autoDeleteDeadStream preserves the row instead of deleting it
+  const db = getRawDb();
+  const testId = "nomos-guard-test-stream";
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT OR REPLACE INTO autonomous_streams (id, title, stream_url, type, status, is_active, created_at, updated_at)
+     VALUES (?, ?, ?, 'live_tv', 'active', 1, ?, ?)`
+  ).run(testId, "Nomos Test Kanal", `https://example.test/${testId}.m3u8`, nowIso, nowIso);
+  try {
+    const res = autoDeleteDeadStream({
+      id: testId,
+      reason: "Test 404",
+      classification: "kesin_olu",
+      httpStatus: 404,
+    });
+    assert.equal(res.deleted, false);
+    assert.equal(res.quarantined, true);
+    const preserved = db
+      .prepare("SELECT status, is_active, quarantine_reason FROM autonomous_streams WHERE id = ?")
+      .get(testId) as { status: string; is_active: number; quarantine_reason: string } | undefined;
+    assert.ok(preserved, "Row must still exist in autonomous_streams");
+    assert.equal(preserved.status, "inactive");
+    assert.equal(preserved.is_active, 0);
+    assert.ok(preserved.quarantine_reason.includes("Nomos"));
+  } finally {
+    db.prepare("DELETE FROM autonomous_streams WHERE id = ?").run(testId);
+  }
 });

@@ -1,22 +1,20 @@
 // Standalone AI Maintenance Agent (1.10).
 // Decoupled from scraper UI and workers; communicates strictly via DB & queue APIs.
-import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import {
   getRawDb,
   enqueueCrawlJobs,
   quarantineStream,
   recordDomainOutcome,
   extractDomainHost,
-  autoDeleteDeadStream,
   isCorruptionError,
   ensureHealthyDbOrRecover,
 } from "../db";
 import { deduplicateLiveChannelsInDb } from "./channel-resolver";
 import {
-  isGeminiQuotaCoolingDown,
-  isQuotaOrRateLimitError,
-  tripGeminiCooldown,
-} from "./gemini-quota.server";
+  isNvidiaConfigured,
+  isNvidiaCoolingDown,
+  nvidiaNimChatJson,
+} from "./nvidia-nim.server";
 import { runRoleStructuredTask } from "./ai-router.server";
 import { isBlockedMediaDomainOrUrl } from "../url-blocklist";
 
@@ -29,20 +27,9 @@ export interface AiAgentSummary {
   mismatchesQuarantined: number;
 }
 
-const MAX_TOTAL_ENQUEUE = 50;
+const MAX_TOTAL_ENQUEUE = 120;
 const MAX_QUARANTINE = 20;
-const MODEL_NAME = "gemini-4-hydrogen";
-
-function createAiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: { "User-Agent": "aistudio-build" },
-    },
-  });
-}
+const MODEL_NAME = "nvidia/nemotron-3-ultra-550b-a55b";
 
 function logDecision(level: "info" | "ok" | "warn", message: string, meta?: Record<string, unknown>) {
   try {
@@ -189,8 +176,8 @@ export async function runAiMaintenanceAgent(): Promise<AiAgentSummary> {
       }
     } catch {}
 
-    // Task 2: Find missing episode gaps from Episode 1 -> Latest for Turkish series
-    const gapJobs = findSeriesEpisodeGapJobs(Math.min(30, remainingEnqueueBudget));
+    // Task 2: Deep missing episode gap hunter from Episode 1 -> Latest for Turkish series
+    const gapJobs = findSeriesEpisodeGapJobs(Math.min(60, remainingEnqueueBudget));
     if (gapJobs.length > 0) {
       const added = enqueueCrawlJobs(gapJobs);
       summary.episodeGapsEnqueued = added;
@@ -202,9 +189,8 @@ export async function runAiMaintenanceAgent(): Promise<AiAgentSummary> {
       }
     }
 
-    // Task 3: Suggest replacement crawl pages for recently dead / quarantined TR streams (Gemini when available)
-    const ai = !isGeminiQuotaCoolingDown("general") ? createAiClient() : null;
-    if (ai && remainingEnqueueBudget > 0) {
+    // Task 3: Suggest replacement crawl pages for recently dead / quarantined TR streams (NVIDIA NIM)
+    if (isNvidiaConfigured() && !isNvidiaCoolingDown().cooling && remainingEnqueueBudget > 0) {
       const deadTr = getRawDb()
         .prepare(
           `SELECT id, title, type, category, source_website, quarantine_reason
@@ -218,37 +204,18 @@ export async function runAiMaintenanceAgent(): Promise<AiAgentSummary> {
 
       if (deadTr.length > 0) {
         try {
-          const response = await ai.models.generateContent({
+          const nimRes = await nvidiaNimChatJson<{ candidates?: Array<{ title?: string; pageUrl?: string }> }>({
             model: MODEL_NAME,
-            contents: `Aşağıdaki Türkçe canlı TV / dizi / film yayınları şu an karantinada veya çevrimdışı.
-Sadece resmi yayıncı veya güvenilir Türkçe portal (trt1.com.tr, showtv.com.tr, kanald.com.tr, atv.com.tr, star.tv, ddizi.tel, trdiziizle.tv, puhutv.com, hdfilmcehennemi.land, fullhdfilmizlesene.now) için en fazla 10 yeni tarama sayfası URL'si öner. Sadece tam HTTP/HTTPS URL ver, uydurma CDN linki verme, archive.org kullanma.
-Kayıtlar:
-${deadTr.map((d) => `- [${d.type}] ${d.title} (eski kaynak: ${d.source_website || "yok"})`).join("\n")}`,
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: "application/json",
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  candidates: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        pageUrl: { type: Type.STRING },
-                      },
-                      required: ["title", "pageUrl"],
-                    },
-                  },
-                },
-                required: ["candidates"],
-              },
-            },
+            fallbackModels: ["moonshotai/kimi-k3.1-pro", "qwen/qwen4-35b-a3b"],
+            systemPrompt:
+              "Sen Derin Keşif Liderisin (Canlı TV, Film, Dizi). Herkese açık resmi yayıncı veya güvenilir Türkçe portal (trt1.com.tr, showtv.com.tr, kanald.com.tr, atv.com.tr, star.tv, ddizi.tel, trdiziizle.tv, puhutv.com, hdfilmcehennemi.land, fullhdfilmizlesene.now) tarama sayfası URL'leri öner. Hiçbir silme eylemi önerme. JSON: {\"candidates\": [{\"title\": string, \"pageUrl\": string}]}",
+            userPrompt: `Aşağıdaki yayınlar karantinada. Canlı TV, film ve dizi kaynaklarını derinlemesine tarayarak en fazla 20 yeni tarama sayfası URL'si öner:\n${deadTr
+              .map((d) => `- [${d.type}] ${d.title} (eski kaynak: ${d.source_website || "yok"})`)
+              .join("\n")}`,
+            maxTokens: 950,
+            timeoutMs: 22_000,
           });
-
-          const parsed = JSON.parse(response.text || "{}");
-          const list = Array.isArray(parsed?.candidates) ? parsed.candidates : [];
+          const list = Array.isArray(nimRes?.data?.candidates) ? nimRes.data.candidates : [];
           const validJobs = list
             .filter(
               (c: any) =>
@@ -256,7 +223,7 @@ ${deadTr.map((d) => `- [${d.type}] ${d.title} (eski kaynak: ${d.source_website |
                 /^https?:\/\//i.test(c.pageUrl) &&
                 !isBlockedMediaDomainOrUrl(c.pageUrl)
             )
-            .slice(0, Math.min(10, remainingEnqueueBudget))
+            .slice(0, Math.min(20, remainingEnqueueBudget))
             .map((c: any) => ({
               url: c.pageUrl.trim(),
               referer: `https://${extractDomainHost(c.pageUrl)}/`,
@@ -275,9 +242,7 @@ ${deadTr.map((d) => `- [${d.type}] ${d.title} (eski kaynak: ${d.source_website |
             }
           }
         } catch (err: any) {
-          if (isQuotaOrRateLimitError(err)) {
-            tripGeminiCooldown("general", err);
-          }
+          console.info("[AI Agent NIM replacement fallback]:", err?.message || err);
         }
       }
     }

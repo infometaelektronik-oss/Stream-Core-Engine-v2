@@ -1,8 +1,8 @@
 ---
 roleId: active_guard
 title: Aktif Yayınlar Koruma Ajanı
-primaryModel: OpenAI ChatGPT (gpt-5)
-fallbackModels: openrouter:openai/gpt-5, gemini-4-hydrogen, deepseek-chat, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (nvidia/nemotron-3.5-lightning-30b-a3b)
+fallbackModels: nvidia/nemotron-3.5-bolt-e4b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

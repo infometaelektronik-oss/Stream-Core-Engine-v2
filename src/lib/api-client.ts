@@ -947,7 +947,7 @@ export const api = {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok || !body.ok) {
-      throw new Error(body.error || "Gemini 4 Hydrogen sorgu üretimi başarısız");
+      throw new Error(body.error || "NVIDIA NIM sorgu üretimi başarısız");
     }
     invalidateApiCache(["/api/console/resources", "/api/console/overview"]);
     return body;

@@ -59,7 +59,14 @@ import {
 } from "../turkish-cinema-classifier";
 import { resolvePosterForTitle, isBrokenOrPlaceholderPoster } from "./poster-resolver.server";
 import { isBlockedMediaDomainOrUrl, isNonPlayableEmbedUrl } from "../url-blocklist";
-import { aiVerifyStreamPreAdmit } from "./ai-router.server";
+import { aiVerifyStreamPreAdmit, aiTriageCrawlJobs } from "./ai-router.server";
+import {
+  classifyLocalPageState,
+  computeCanonicalMediaKey,
+  decideNextAutonomousAction,
+  getSiteSkillPlan,
+  recordSiteSkillOutcome,
+} from "./local-skill-browser.server";
 
 async function fetchHtmlWithPlaywrightFallback(
   targetUrl: string,
@@ -713,10 +720,42 @@ export function reconcileMovieCrawlQueue(): { cleanedOembed: number; requeuedMov
              OR url LIKE '%/son-bolum-hd-izle-%'
              OR url LIKE '%/turkce-dublaj-%'
              OR url LIKE '%/turkce-altyazili-%'
+             OR url LIKE '%/tur/%'
+             OR url LIKE '%/yil/%'
+             OR url LIKE '%/kategori/%'
+             OR url LIKE '%/category/%'
+             OR url LIKE '%/oyuncular%'
+             OR url LIKE '%/galeri%'
+             OR url LIKE '%/biyografi%'
+             OR url LIKE '%/kesfet%'
+             OR url LIKE '%/takvim%'
+             OR url LIKE '%/forum%'
+             OR url LIKE '%/shorts%'
+             OR url LIKE '%tntkisa%'
+             OR url LIKE '%/arsiv%'
+             OR url LIKE '%/account/%'
+             OR (url LIKE '%/platform/%' AND url NOT LIKE '%/film/%' AND url NOT LIKE '%/dizi/%' AND url NOT LIKE '%/bolum/%' AND url NOT LIKE '%/izle/%')
            )`
       )
       .run(nowIso);
     cleanedOembed = Number(oembedRes.changes || 0);
+
+    const dupActiveRes = db
+      .prepare(
+        `UPDATE crawl_jobs
+         SET status = 'done',
+             error = 'Zaten aktif katalogda mevcut',
+             locked_at = NULL,
+             finished_at = ?
+         WHERE status = 'queued'
+           AND EXISTS (
+             SELECT 1 FROM autonomous_streams a
+             WHERE a.status = 'active'
+               AND rtrim(lower(coalesce(a.source_website, '')), '/') = rtrim(lower(crawl_jobs.url), '/')
+           )`
+      )
+      .run(nowIso);
+    cleanedOembed += Number(dupActiveRes.changes || 0);
 
     // If HDFilmCehennemi currently has < 5 active movies, requeue its skipped/failed /film/ detail jobs once so upgraded SetPlay/FastPlay extractor processes them
     const activeHdfCount = Number(
@@ -828,9 +867,11 @@ export function reconcileMovieCrawlQueue(): { cleanedOembed: number; requeuedMov
   return { cleanedOembed, requeuedMovies };
 }
 
+export const MAX_VOD_QUEUE_BACKLOG = 250;
+
 export async function runTurkishMediaCrawler(
   maxPages = 3,
-  opts: { skipAutoWorker?: boolean } = {}
+  opts: { skipAutoWorker?: boolean; forceEnqueue?: boolean } = {}
 ): Promise<CrawlTurkishResult> {
   const logs: string[] = [];
   let pagesScanned = 0;
@@ -840,9 +881,23 @@ export async function runTurkishMediaCrawler(
   const reconciled = reconcileMovieCrawlQueue();
   if (reconciled.cleanedOembed > 0 || reconciled.requeuedMovies > 0) {
     logs.push(
-      `Film Kuyruk Onarımı: ${reconciled.cleanedOembed} oEmbed/wp-json bağlantısı temizlendi, ${reconciled.requeuedMovies} film sayfası yeniden kuyruğa alındı.`
+      `Film Kuyruk Onarımı: ${reconciled.cleanedOembed} oEmbed/wp-json/mükerrer bağlantı temizlendi, ${reconciled.requeuedMovies} film sayfası yeniden kuyruğa alındı.`
     );
   }
+
+  try {
+    const currentQueued = Number(
+      (getRawDb().prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number } | undefined)?.c || 0
+    );
+    if (!opts.forceEnqueue && currentQueued >= MAX_VOD_QUEUE_BACKLOG) {
+      const msg = `Yerli Dizi & Film Kazıyıcı (Geri Basınç Koruması): Kuyrukta zaten ${currentQueued} bekleyen iş var (limit ${MAX_VOD_QUEUE_BACKLOG}). Yeni link eklenmedi; kuyruk eritiliyor.`;
+      getRawDb()
+        .prepare("INSERT INTO scraper_logs (level, phase, message, created_at) VALUES ('info', 'vod_crawler', ?, ?)")
+        .run(msg, new Date().toISOString());
+      logs.push(msg);
+      return { pagesScanned: 0, itemsDiscovered: 0, streamsAdded: 0, discoveredItems: [], logs };
+    }
+  } catch {}
 
   const targets: CrawlTarget[] = [
     // --- YEŞİLÇAM FİLMLERİ (1950–1989) - archive.org HARİÇ ---
@@ -1295,7 +1350,13 @@ export async function runTurkishMediaCrawler(
         }
       }
       if (toEnqueue.length > 0) {
-        enqueueCrawlJobs(toEnqueue);
+        const currentQ = Number(
+          (getRawDb().prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number } | undefined)?.c || 0
+        );
+        const room = opts.forceEnqueue ? toEnqueue.length : Math.max(0, MAX_VOD_QUEUE_BACKLOG - currentQ);
+        if (room > 0) {
+          enqueueCrawlJobs(toEnqueue.slice(0, room));
+        }
       }
     } catch (err: any) {
       logs.push(`Hata [${target.platform}]: ${err.message}`);
@@ -1554,13 +1615,39 @@ export async function runVodWorker(batchSize?: number): Promise<{
     }
   });
 
-  const jobs = Array.from(pickedMap.values());
-  if (jobs.length === 0) {
+  const claimedJobs = Array.from(pickedMap.values());
+  if (claimedJobs.length === 0) {
     logs.push("Film & Dizi kuyruğunda iş bulunamadı.");
     return { processed: 0, streamsFound: 0, errors: 0, logs };
   }
 
-  await pooled(jobs, 4, async (job) => {
+  // Wire assigned `queue_worker` AI role (NVIDIA NIM -> local heuristic) directly into VOD queue draining
+  let jobs = claimedJobs;
+  try {
+    const triage = await aiTriageCrawlJobs(
+      claimedJobs.map((j) => ({ id: String(j.id), url: String(j.url || ""), depth: Number(j.depth || 0) }))
+    );
+    const dropSet = new Set(triage.dropIds);
+    const prioritySet = new Set(triage.priorityIds);
+    if (dropSet.size > 0) {
+      const nowSkip = new Date().toISOString();
+      const skipStmt = getRawDb().prepare(
+        "UPDATE crawl_jobs SET status = 'skipped', error = 'AI Triyaj (queue_worker): Engellenen veya medya dışı URL', locked_at = NULL, finished_at = ? WHERE id = ?"
+      );
+      for (const dropId of dropSet) {
+        skipStmt.run(nowSkip, dropId);
+      }
+      processed += dropSet.size;
+    }
+    jobs = claimedJobs
+      .filter((j) => !dropSet.has(String(j.id)))
+      .sort((a, b) => Number(prioritySet.has(String(b.id))) - Number(prioritySet.has(String(a.id))));
+    if (jobs.length === 0) {
+      return { processed, streamsFound: 0, errors: 0, logs: [`AI Triyaj: ${dropSet.size} liste/çöp URL elendi.`] };
+    }
+  } catch {}
+
+  await pooled(jobs, 8, async (job) => {
     processed++;
     try {
       const safeListingRef = (() => {
@@ -1586,14 +1673,14 @@ export async function runVodWorker(batchSize?: number): Promise<{
       });
 
       const effectiveJobUrl = res.finalUrl || job.url;
-      const isBlockedOrEmpty =
+      let isBlockedOrEmpty =
         !res.text ||
         res.status >= 400 ||
         res.text.includes("Just a moment...") ||
         res.text.includes("Checking your browser");
 
-      const htmlText = isBlockedOrEmpty ? "" : (res.text ?? "");
-      const unescapedHtml = unescapeHtmlEntities(htmlText);
+      let htmlText = isBlockedOrEmpty ? "" : (res.text ?? "");
+      let unescapedHtml = unescapeHtmlEntities(htmlText);
 
       // Pure HTTP human-like multi-hop player extraction (WP-AJAX + SPG + FastPlay + HotStream + packed iframes)
       const staticExtraction = htmlText
@@ -1820,17 +1907,23 @@ export async function runVodWorker(batchSize?: number): Promise<{
             epCandidates.push({ url: absEp, sortKey: seasonNum * 10000 + epNum });
           } catch {}
         }
-        // Sort ascending from Episode 1 -> Latest Episode and enqueue up to 200 episodes
-        epCandidates.sort((a, b) => a.sortKey - b.sortKey);
-        const epQueue = epCandidates.slice(0, 200).map((c) => ({
-          url: c.url,
-          referer: job.referer || job.url,
-          depth: (job.depth ?? 0) + 1,
-          idPrefix: "vod_ep",
-        }));
-        if (epQueue.length > 0) {
-          enqueueCrawlJobs(epQueue);
-          enqueuedEpisodesCount = epQueue.length;
+        // Sort ascending from Episode 1 -> Latest Episode; enforce backlog cap + depth limit to prevent runaway queue growth
+        if ((job.depth ?? 0) < 2 && epCandidates.length > 0) {
+          const currentQ = Number(
+            (getRawDb().prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number } | undefined)?.c || 0
+          );
+          const room = Math.min(20, Math.max(0, MAX_VOD_QUEUE_BACKLOG - currentQ));
+          if (room > 0) {
+            epCandidates.sort((a, b) => a.sortKey - b.sortKey);
+            const epQueue = epCandidates.slice(0, room).map((c) => ({
+              url: c.url,
+              referer: job.referer || job.url,
+              depth: (job.depth ?? 0) + 1,
+              idPrefix: "vod_ep",
+            }));
+            enqueueCrawlJobs(epQueue);
+            enqueuedEpisodesCount = epQueue.length;
+          }
         }
       }
 
@@ -1852,12 +1945,20 @@ export async function runVodWorker(batchSize?: number): Promise<{
         return;
       }
 
-      // If JS player/WAF prevented static extraction OR best static resolution is < 1080p, escalate to Playwright CDP Chromium
+      // If JS player/WAF/JS shell prevented static extraction, learned skill prefers Playwright, OR best static resolution is < 1080p, escalate to local Playwright CDP Chromium
+      const initialLocalPlan = getSiteSkillPlan(effectiveJobUrl);
+      const initialPageState = classifyLocalPageState(res.status, res.text);
       const shouldEscalatePlaywright =
-        (isBlockedOrEmpty || !bestPick || bestPick.val.maxHeight < 1080) &&
-        /hdfilmcehennemi|dizipal|ddizi|trdiziizle|puhutv|tvplus|fullhdfilmizlesene|infilmizle|hdonlineizle|filmmakinesi|filmakinesi|yesilcamtv|showtv|kanald|trt|atv|startv|nowtv|tv8|tabii/i.test(
-          effectiveJobUrl
-        );
+        (isBlockedOrEmpty ||
+          initialPageState === "js_shell" ||
+          initialLocalPlan.skipStaticFirst ||
+          !bestPick ||
+          bestPick.val.maxHeight < 1080) &&
+        (initialLocalPlan.skipStaticFirst ||
+          initialPageState === "js_shell" ||
+          /hdfilmcehennemi|dizipal|ddizi|trdiziizle|puhutv|tvplus|fullhdfilmizlesene|infilmizle|hdonlineizle|filmmakinesi|filmakinesi|yesilcamtv|showtv|kanald|trt|atv|startv|nowtv|tv8|tabii/i.test(
+            effectiveJobUrl
+          ));
 
       if (shouldEscalatePlaywright) {
         const pw = await extractPlaywrightVodStreams(effectiveJobUrl, 15000);
@@ -1880,16 +1981,57 @@ export async function runVodWorker(batchSize?: number): Promise<{
         }
       }
 
+      // Record local Playwright skill outcome (100% local, zero external API, zero human intervention)
+      if (shouldEscalatePlaywright) {
+        recordSiteSkillOutcome({
+          urlOrDomain: effectiveJobUrl,
+          strategy: "playwright_network",
+          state: bestPick ? "ready" : "empty",
+        });
+      } else if (bestPick) {
+        recordSiteSkillOutcome({
+          urlOrDomain: effectiveJobUrl,
+          strategy: "http_static",
+          state: "ready",
+        });
+      }
+
       if (!bestPick && isBlockedOrEmpty) {
+        const localPlan = getSiteSkillPlan(effectiveJobUrl);
+        const pageState = classifyLocalPageState(res.status, res.text);
+        const tried: Array<"http_static" | "playwright_dom" | "playwright_network"> = shouldEscalatePlaywright
+          ? ["http_static", "playwright_network"]
+          : ["http_static"];
+        const decision = decideNextAutonomousAction({
+          state: pageState,
+          currentStrategy: shouldEscalatePlaywright ? "playwright_network" : "http_static",
+          triedStrategies: tried,
+          orderedStrategies: localPlan.orderedStrategies,
+          attempts: job.attempts || 0,
+        });
+        recordSiteSkillOutcome({
+          urlOrDomain: effectiveJobUrl,
+          strategy: shouldEscalatePlaywright ? "playwright_network" : "http_static",
+          state: pageState,
+        });
+
+        if (decision.action === "skip_permanent") {
+          getRawDb().prepare(
+            "UPDATE crawl_jobs SET status = 'skipped', error = ?, locked_at = NULL, finished_at = ? WHERE id = ?"
+          ).run(`Yerel Tarayıcı: ${decision.reason}`, new Date().toISOString(), job.id);
+          logs.push(`Kalıcı Atlandı [${job.url}]: ${decision.reason}`);
+          return;
+        }
+
         const retryState = scheduleJobRetryOrDead({
           id: job.id,
           httpStatus: res.status,
-          error: `HTTP ${res.status}`,
-          errorKind: res.errorKind,
-          retryAfterSec: res.retryAfterSec,
+          error: `HTTP ${res.status} (${decision.reason})`.slice(0, 180),
+          errorKind: res.errorKind === "ok" ? "ban" : res.errorKind,
+          retryAfterSec: res.retryAfterSec ?? decision.cooldownSec,
         });
         errors++;
-        logs.push(`Yeniden Deneme/Hata [${job.url}]: HTTP ${res.status} -> ${retryState.finalStatus}`);
+        logs.push(`Otomatik Yeniden Sıra [${job.url}]: ${decision.reason} -> ${retryState.finalStatus}`);
         return;
       }
 
@@ -2028,9 +2170,56 @@ export async function runVodWorker(batchSize?: number): Promise<{
           admittedType === "news" ? "news" : admittedType === "program" ? "prog" : "vod"
         }_${crypto.createHash("sha256").update(sUrl).digest("base64url").slice(0, 16)}`;
         const activeDb = getRawDb();
-        const exists = activeDb.prepare("SELECT id, quality_tier FROM autonomous_streams WHERE stream_url = ?").get(sUrl) as
-          | { id: string; quality_tier?: string }
+        let exists = activeDb
+          .prepare("SELECT id, quality_tier, bitrate_kbps, stream_url FROM autonomous_streams WHERE stream_url = ?")
+          .get(sUrl) as
+          | { id: string; quality_tier?: string; bitrate_kbps?: number | null; stream_url?: string }
           | undefined;
+
+        // Cross-source deduplication: merge identical movies or single series episodes arriving from multiple sources
+        if (!exists && (admittedType === "movie" || admittedType === "series")) {
+          const targetCanonicalKey = computeCanonicalMediaKey({
+            title: admittedTitle,
+            type: admittedType,
+            seasonNumber: vodMeta.seasonNumber,
+            episodeNumber: vodMeta.episodeNumber,
+          });
+          if (targetCanonicalKey) {
+            const normalizedSearch = cleanTitle(admittedTitle).toLowerCase();
+            const candidates = activeDb
+              .prepare(
+                `SELECT id, title, season_number, episode_number, quality_tier, bitrate_kbps, stream_url
+                 FROM autonomous_streams
+                 WHERE type = ?
+                   AND (
+                     (season_number IS ? AND episode_number IS ?)
+                     OR normalized_title = ?
+                   )
+                 LIMIT 40`
+              )
+              .all(admittedType, vodMeta.seasonNumber ?? null, vodMeta.episodeNumber ?? null, normalizedSearch) as Array<{
+              id: string;
+              title: string;
+              season_number: number | null;
+              episode_number: number | null;
+              quality_tier?: string;
+              bitrate_kbps?: number | null;
+              stream_url?: string;
+            }>;
+            const matched = candidates.find(
+              (row) =>
+                computeCanonicalMediaKey({
+                  title: row.title,
+                  type: admittedType,
+                  seasonNumber: row.season_number,
+                  episodeNumber: row.episode_number,
+                }) === targetCanonicalKey
+            );
+            if (matched) {
+              exists = matched;
+            }
+          }
+        }
 
         if (!exists) {
           const tsNow = new Date().toISOString();
@@ -2079,13 +2268,32 @@ export async function runVodWorker(batchSize?: number): Promise<{
           );
           streamsFound++;
         } else {
+          const qualityRank = (tier?: string | null): number => {
+            const t = String(tier || "").toUpperCase();
+            if (t === "UHD" || t === "4K") return 4;
+            if (t === "FHD" || t === "1080P") return 3;
+            if (t === "HD" || t === "720P") return 2;
+            if (t === "SD" || t === "480P") return 1;
+            return 0;
+          };
+          const newBetter =
+            exists.stream_url === sUrl ||
+            qualityRank(q.qualityTier) > qualityRank(exists.quality_tier) ||
+            (qualityRank(q.qualityTier) === qualityRank(exists.quality_tier) &&
+              Number(val.bitrateKbps || 0) > Number(exists.bitrate_kbps || 0));
           const serializedCustomHeaders = JSON.stringify(val.customHeaders || {});
           activeDb.prepare(
             `UPDATE autonomous_streams
-             SET type = ?, category = ?, resolution = ?, quality_tier = ?, quality_reason = ?, bitrate_kbps = COALESCE(?, bitrate_kbps),
+             SET type = ?, category = ?,
+                 stream_url = CASE WHEN ? = 1 THEN ? ELSE stream_url END,
+                 resolution = CASE WHEN ? = 1 THEN ? ELSE resolution END,
+                 quality_tier = CASE WHEN ? = 1 THEN ? ELSE quality_tier END,
+                 quality_reason = CASE WHEN ? = 1 THEN ? ELSE quality_reason END,
+                 bitrate_kbps = CASE WHEN ? = 1 THEN COALESCE(?, bitrate_kbps) ELSE bitrate_kbps END,
                  poster_image_url = COALESCE(poster_image_url, ?),
-                 variants = ?, response_ms = ?,
-                 custom_headers = CASE WHEN ? != '{}' THEN ? ELSE custom_headers END,
+                 variants = CASE WHEN ? = 1 THEN ? ELSE variants END,
+                 response_ms = CASE WHEN ? = 1 THEN ? ELSE response_ms END,
+                 custom_headers = CASE WHEN ? = 1 AND ? != '{}' THEN ? ELSE custom_headers END,
                  failover_group = ?,
                  release_year = COALESCE(release_year, ?),
                  broadcaster = COALESCE(broadcaster, ?),
@@ -2102,13 +2310,22 @@ export async function runVodWorker(batchSize?: number): Promise<{
           ).run(
             admittedType,
             admittedCategory,
+            newBetter ? 1 : 0,
+            sUrl,
+            newBetter ? 1 : 0,
             q.resolution,
+            newBetter ? 1 : 0,
             q.qualityTier,
+            newBetter ? 1 : 0,
             q.qualityReason,
+            newBetter ? 1 : 0,
             val.bitrateKbps,
             posterUrl,
+            newBetter ? 1 : 0,
             JSON.stringify(val.variants || []),
+            newBetter ? 1 : 0,
             val.responseMs,
+            newBetter ? 1 : 0,
             serializedCustomHeaders,
             serializedCustomHeaders,
             failoverGroup,
@@ -2573,10 +2790,18 @@ export function purgeShortsAndTrailersFromDb(): {
 
   let purgedStreams = 0;
   if (toDeleteStreamIds.length > 0) {
-    const delStmt = db.prepare("DELETE FROM autonomous_streams WHERE id = ?");
+    const nowIso = new Date().toISOString();
+    const softStmt = db.prepare(
+      `UPDATE autonomous_streams
+       SET status = 'quarantined',
+           is_active = 0,
+           quarantine_reason = 'Kısa klip/fragman şüphesi [Nomos Kalkanı: Silinmeden karantinaya alındı]',
+           updated_at = ?
+       WHERE id = ? AND status != 'quarantined'`
+    );
     for (const id of toDeleteStreamIds) {
-      delStmt.run(id);
-      purgedStreams++;
+      const info = softStmt.run(nowIso, id);
+      if (info.changes > 0) purgedStreams++;
     }
   }
 

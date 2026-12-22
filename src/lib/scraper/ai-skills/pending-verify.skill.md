@@ -1,8 +1,8 @@
 ---
 roleId: pending_verify
 title: Bekleyen Onay Kapısı Ajanı
-primaryModel: DeepSeek (deepseek-chat / V4)
-fallbackModels: openrouter:deepseek/deepseek-v4.1-flash, gemini-4-hydrogen, gpt-5, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (nvidia/nemotron-3.5-decision-8b)
+fallbackModels: nvidia/nemotron-3.5-bolt-e4b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

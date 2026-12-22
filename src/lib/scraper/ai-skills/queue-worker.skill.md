@@ -1,8 +1,8 @@
 ---
 roleId: queue_worker
 title: Kuyruk İşleri & Triyaj Ajanı
-primaryModel: Google Gemini (gemini-4-hydrogen)
-fallbackModels: openrouter:google/gemini-4-hydrogen, deepseek-chat, gpt-5, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (nvidia/nemotron-3.5-bolt-e4b)
+fallbackModels: nvidia/nemotron-3.5-lightning-30b-a3b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

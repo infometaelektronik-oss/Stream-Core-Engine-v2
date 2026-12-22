@@ -169,7 +169,7 @@ export function ConsortiumReportDrawer({ open, onClose, onAuditCompleted, showTo
                 </span>
               </div>
               <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
-                Gemini 4 Hydrogen · Claude Sonnet 5.5 · ChatGPT GPT-5 Latest
+                NVIDIA NIM: Nemotron 3 Ultra 550B · Kimi K3.1 Pro · Qwen 4 35B
               </p>
             </div>
           </div>

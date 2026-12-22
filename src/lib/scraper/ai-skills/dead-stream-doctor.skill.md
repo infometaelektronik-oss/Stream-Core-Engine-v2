@@ -1,8 +1,8 @@
 ---
 roleId: dead_stream_doctor
 title: Ölü Yayın & Hata Teşhis Uzmanı
-primaryModel: OpenRouter (x-ai/grok-4.1-fast)
-fallbackModels: grok-4-fast, deepseek-chat, gemini-4-hydrogen, gpt-5, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (nvidia/nemotron-3-nano-omni-30b-a3b-reasoning)
+fallbackModels: nvidia/nemotron-3.5-decision-8b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

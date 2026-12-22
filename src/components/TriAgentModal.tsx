@@ -91,7 +91,7 @@ export function TriAgentModal({
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <span>3 Yapay Zeka Ajan Konsorsiyumu</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-gradient-to-r from-blue-500/20 via-emerald-500/20 to-purple-500/20 text-indigo-300 border border-indigo-500/30">
-                  Gemini 4 Hydrogen + Claude Sonnet 5.5 + GPT-5 Latest
+                  NVIDIA NIM: Nemotron 3 Ultra 550B + Kimi K3.1 Pro + Qwen 4 35B
                 </span>
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -116,11 +116,11 @@ export function TriAgentModal({
             <div className="p-3.5 rounded-xl bg-black/55 border border-white/12 space-y-2">
               <div className="flex items-center gap-3">
                 <div className="h-8 w-8 rounded-lg bg-blue-500/20 text-blue-400 border border-blue-500/30 flex items-center justify-center font-bold text-xs shrink-0">
-                  G4
+                  NU
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-white truncate">Gemini 4 Hydrogen</div>
-                  <div className="text-[11px] text-blue-400 font-mono">Search Grounding &amp; CDN</div>
+                  <div className="text-xs font-bold text-white truncate">Nemotron 3 Ultra 550B</div>
+                  <div className="text-[11px] text-blue-400 font-mono">CDN &amp; Akış Analizi</div>
                 </div>
               </div>
               <div className="text-[10px] text-slate-400 font-mono space-y-0.5 border-t border-white/5 pt-2">
@@ -134,10 +134,10 @@ export function TriAgentModal({
             <div className="p-3.5 rounded-xl bg-black/55 border border-white/12 space-y-2">
               <div className="flex items-center gap-3">
                 <div className="h-8 w-8 rounded-lg bg-purple-500/20 text-purple-400 border border-purple-500/30 flex items-center justify-center font-bold text-xs shrink-0">
-                  C5.5
+                  R1
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-white truncate">Claude Sonnet 5.5</div>
+                  <div className="text-xs font-bold text-white truncate">Kimi K3.1 Pro (NIM)</div>
                   <div className="text-[11px] text-purple-400 font-mono">RTÜK, Sinema &amp; Ölü Koruması</div>
                 </div>
               </div>
@@ -152,10 +152,10 @@ export function TriAgentModal({
             <div className="p-3.5 rounded-xl bg-black/55 border border-white/12 space-y-2">
               <div className="flex items-center gap-3">
                 <div className="h-8 w-8 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center font-bold text-xs shrink-0">
-                  GPT5
+                  L3
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-white truncate">ChatGPT (GPT-5 Latest)</div>
+                  <div className="text-xs font-bold text-white truncate">Qwen 4 35B (NIM)</div>
                   <div className="text-[11px] text-emerald-400 font-mono">Taksonomi &amp; Tekilleştirme</div>
                 </div>
               </div>

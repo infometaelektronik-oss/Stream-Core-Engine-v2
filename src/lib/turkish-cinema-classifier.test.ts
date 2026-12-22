@@ -29,13 +29,12 @@ import { getSmartStreamHeaders } from "./scraper/smart-referrer";
 import { isAudioOnlyOrSubVariantUrl } from "./scraper/validate.server";
 import { isSafeOutboundWebhookUrl } from "./scraper/webhooks.server";
 import {
-  formatFriendlyGeminiError,
-  getGeminiQuotaStatus,
-  isGeminiQuotaCoolingDown,
-  isQuotaOrRateLimitError,
-  resetGeminiQuotaGuardForTests,
-  tripGeminiCooldown,
-} from "./scraper/gemini-quota.server";
+  NVIDIA_RPM_LIMIT,
+  NVIDIA_SAFE_RPM,
+  getNvidiaRateBudget,
+  isNvidiaCoolingDown,
+  tripNvidiaCooldown,
+} from "./scraper/nvidia-nim.server";
 
 describe("turkish-cinema-classifier", () => {
   it("excludes Live TV 24/7 channels (iptv-org, Pluto, FilmBox, GEM) from VOD", () => {
@@ -514,23 +513,16 @@ describe("system-upgrades-verification", () => {
     db.prepare("DELETE FROM discovery_queries WHERE id IN (?, ?)").run(staleId, validId);
   });
 
-  it("activates Gemini quota cooldown on 429 RESOURCE_EXHAUSTED and formats clean Turkish guidance", () => {
-    resetGeminiQuotaGuardForTests();
-    assert.equal(isGeminiQuotaCoolingDown("grounding"), false);
-    const err429 = new Error(
-      '{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED"}}'
-    );
-    assert.equal(isQuotaOrRateLimitError(err429), true);
-    const delayMs = tripGeminiCooldown("grounding", err429);
-    assert.ok(delayMs >= 60_000);
-    assert.equal(isGeminiQuotaCoolingDown("grounding"), true);
-    const status = getGeminiQuotaStatus();
-    assert.equal(status.groundingCoolingDown, true);
-    assert.ok(status.groundingRemainingSec > 0);
-    const friendly = formatFriendlyGeminiError(err429);
-    assert.ok(friendly.includes("429 RESOURCE_EXHAUSTED"));
-    assert.ok(friendly.includes("Settings > Secrets"));
-    resetGeminiQuotaGuardForTests();
+  it("enforces NVIDIA NIM 40 RPM budget and cooldown protection", () => {
+    const budget = getNvidiaRateBudget();
+    assert.equal(budget.limitPerMin, NVIDIA_RPM_LIMIT);
+    assert.equal(budget.safeLimitPerMin, NVIDIA_SAFE_RPM);
+    assert.ok(budget.safeLimitPerMin < budget.limitPerMin);
+    tripNvidiaCooldown("NVIDIA NIM HTTP 429 (40/dk hız sınırı)", 10);
+    const cd = isNvidiaCoolingDown();
+    assert.equal(cd.cooling, true);
+    assert.ok(cd.remainingSec > 0);
+    assert.ok((cd.lastError || "").includes("429"));
   });
 
   it("isolates TV & Comedy programs from VOD/Series while preserving news isolation", () => {

@@ -1,8 +1,8 @@
 ---
 roleId: vod_classifier
 title: Film, Dizi & Yeşilçam Sınıflandırıcı Ajanı
-primaryModel: OpenRouter (mistralai/mistral-large-instruct)
-fallbackModels: gpt-5, gemini-4-hydrogen, deepseek-chat, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (qwen/qwen4-35b-a3b)
+fallbackModels: nvidia/nemotron-3.5-lightning-30b-a3b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

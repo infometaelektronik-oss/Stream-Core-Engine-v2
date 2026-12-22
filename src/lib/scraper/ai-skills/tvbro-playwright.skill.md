@@ -1,8 +1,8 @@
 ---
 roleId: tvbro_playwright
 title: TV-Bro Tarayıcı & F12 Ağ Ajanı
-primaryModel: OpenRouter (qwen/qwen4-35b)
-fallbackModels: gemini-4-hydrogen, gpt-5, deepseek-chat, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (nvidia/nemotron-3.5-super-vl-120b-a12b)
+fallbackModels: qwen/qwen4-35b-a3b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

@@ -1,8 +1,8 @@
 ---
 roleId: forum_validator
 title: IPTV Forum & Bot Doğrulayıcı Ajanı
-primaryModel: OpenRouter (meta-llama/llama-4-maverick)
-fallbackModels: openrouter:x-ai/grok-4.1-fast, grok-4, deepseek-chat, gemini-4-hydrogen, gpt-5
+primaryModel: NVIDIA NIM (perplexity-ai/pplx-decider-v1.3)
+fallbackModels: nvidia/nemotron-3.5-decision-8b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

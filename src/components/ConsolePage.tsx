@@ -239,7 +239,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
     try {
       const res = await api.aiGenerateQueries({ focus, count: 5 });
       showToast(
-        `Gemini 4 Hydrogen: ${res.inserted || res.queries?.length || 0} yeni keşif sorgusu oluşturuldu ve havuza eklendi`,
+        `NVIDIA NIM: ${res.inserted || res.queries?.length || 0} yeni keşif sorgusu oluşturuldu ve havuza eklendi`,
         "ok"
       );
       await loadData();
@@ -1165,7 +1165,7 @@ function OverviewTab({
         ph === "forum_crawler" ||
         ph === "tvbro_agent" ||
         ph === "consortium_audit" ||
-        (l.message || "").toLowerCase().includes("gemini")
+        (l.message || "").toLowerCase().includes("nvidia") || (l.message || "").toLowerCase().includes("nim")
       );
     }
     if (logFilter === "error") return l.level === "error" || l.level === "warn";
@@ -1964,7 +1964,7 @@ function StreamsTab({
     setResolvingBatch(true);
     try {
       const res = await api.aiResolveUnknowns(25);
-      showToast(`${res.resolvedCount} bilinmeyen akış Gemini 4 Hydrogen ile başarıyla çözümlendi!`, "ok");
+      showToast(`${res.resolvedCount} bilinmeyen akış NVIDIA NIM ile başarıyla çözümlendi!`, "ok");
       fetchStreams(false);
     } catch (err: any) {
       showToast(`AI toplu çözümleme hatası: ${err.message}`, "err");
@@ -2027,7 +2027,7 @@ function StreamsTab({
             <div className="text-sm font-bold text-white flex flex-wrap items-center gap-2">
               <span>Yapay Zeka Destekli İçerik ve İsim Tanıma</span>
               <span className="text-[10px] px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 font-mono">
-                Gemini 4 Hydrogen + ChatGPT + Claude
+                NVIDIA NIM (3 Model · 40/dk)
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -2307,7 +2307,7 @@ function StreamsTab({
                         <button
                           className="px-2 py-1 rounded bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 border border-violet-500/30 text-[11px] inline-flex items-center gap-1 transition-colors"
                           onClick={() => onOpenTriAgent?.(s)}
-                          title="Gemini + ChatGPT + Claude Üçlü Konsorsiyumu ile İncele"
+                          title="NVIDIA NIM 3 Model Konsorsiyumu ile İncele"
                         >
                           <BrainCircuit className="w-3 h-3 text-violet-400" />
                           <span>3 AI</span>
@@ -2316,7 +2316,7 @@ function StreamsTab({
                           className="px-2 py-1 rounded bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] inline-flex items-center gap-1 transition-colors"
                           onClick={() => handleAiResolve(s.id)}
                           disabled={resolvingId === s.id}
-                          title="Gemini AI ile İçerik / Kanal Adını Analiz Et ve Güncelle"
+                          title="NVIDIA NIM ile İçerik / Kanal Adını Analiz Et ve Güncelle"
                         >
                           {resolvingId === s.id ? (
                             <Loader2 className="w-3 h-3 animate-spin text-indigo-400" />
@@ -2511,12 +2511,12 @@ function DiscoveryTab({
       />
 
       <Card
-        title="Gemini 4 Hydrogen Otonom Keşif Üreticisi"
-        badge={aiStatus?.configured ? "Gemini 4 Hydrogen Aktif" : "GEMINI_API_KEY Gerekli"}
+        title="NVIDIA NIM Otonom Keşif Üreticisi"
+        badge={aiStatus?.configured ? "NVIDIA NIM Aktif · 40/dk" : "NVIDIA_API_KEY Gerekli"}
       >
         <p className="text-xs text-slate-300 leading-relaxed mb-4">
           Doğrudan Türk yayıncı portalları, DDizi, DiziPal ve açık CDN akışları için{" "}
-          <span className="font-mono text-indigo-300">gemini-4-hydrogen</span> ile otonom keşif sorguları üretir.
+          <span className="font-mono text-indigo-300">NVIDIA NIM</span> ile otonom keşif sorguları üretir (40 istek/dakika korumalı).
         </p>
         <div className="flex flex-wrap items-center gap-2.5">
           <select
@@ -2541,7 +2541,7 @@ function DiscoveryTab({
             ) : (
               <BrainCircuit className="h-4 w-4" />
             )}
-            <span>AI ile Keşif Sorgusu Üret (Gemini 4 Hydrogen)</span>
+            <span>AI ile Keşif Sorgusu Üret (NVIDIA NIM)</span>
           </button>
         </div>
       </Card>
@@ -2677,7 +2677,7 @@ function DiscoveryTab({
             value={engine}
             onChange={(e) => setEngine(e.target.value)}
           >
-            <option value="gemini_ai">Gemini 4 Hydrogen Otonom</option>
+            <option value="gemini_ai">NVIDIA NIM Otonom</option>
             <option value="ddizi">DDizi (ddizi.tel)</option>
             <option value="dizipal">DiziPal (dizipal1595.com)</option>
             <option value="official_tr">Resmi TR Yayıncılar</option>
@@ -2852,7 +2852,7 @@ function NetworkTab({
     { id: "playwright_stealth", name: "Playwright Stealth (Headless)", status: "active" as const, detail: "JS korumalı oynatıcı ve gizli HLS/MP4 yakalama katmanı", metric: "Aktif" },
     { id: "cookie_vault", name: "Platform Çerez Kasası", status: "active" as const, detail: "Domain bazlı oturum çerezlerini otomatik enjekte eder", metric: "Hazır" },
     { id: "cors_tunnel", name: "Evrensel CORS Bypass Tüneli", status: "active" as const, detail: "/api/public/v1/cors-proxy üzerinden tarayıcı & VLC tünelleme", metric: "Aktif" },
-    { id: "gemini_grounding", name: "Gemini 4 Hydrogen Grounding", status: "active" as const, detail: "Search & URL Context destekli yeni kaynak keşfi", metric: "Aktif" },
+    { id: "nvidia_nim", name: "NVIDIA NIM (40 İstek/dk)", status: "active" as const, detail: "Tüm yapay zeka rolleri yalnızca NVIDIA NIM üzerinden yürütülür", metric: "Aktif" },
     { id: "smart_cooldown", name: "Akıllı Domain Soğuma & Proxy", status: "active" as const, detail: "403/429 veren hostlara otomatik backoff uygular", metric: "Hazır" },
   ];
 

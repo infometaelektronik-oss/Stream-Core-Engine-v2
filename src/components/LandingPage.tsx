@@ -29,9 +29,9 @@ export function LandingPage({ onNavigate }: Props) {
   const items = [
     {
       icon: Sparkles,
-      t: "Gemini AI İçerik Tanıma",
+      t: "NVIDIA NIM İçerik Tanıma",
       d: "Bilinmeyen, başlıksız ve şifreli yayınları yapay zeka ile çözüp gerçek TV, film ve kanal adına dönüştürür",
-      tag: "Gemini 4 Hydrogen",
+      tag: "NVIDIA NIM · 40/dk",
     },
     {
       icon: Radio,

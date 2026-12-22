@@ -61,6 +61,7 @@ import {
   handleConsoleCoreEngineSource,
   handleConsoleJobs,
   handleConsoleAiStatus,
+  handleConsoleAiNimSmokeCheck,
   handleConsoleAiGenerateQueries,
   handleConsoleConsortiumReport,
   handleConsoleConsortiumAudit,
@@ -84,6 +85,19 @@ import {
   handleConsoleTvPrograms,
   handleConsolePosterProxy,
   handleConsoleVodResolvePosters,
+  handleConsoleJustWatch,
+  handleConsoleJustWatchSync,
+  handleConsoleCinemeta,
+  handleConsoleCinemetaSync,
+  handleConsoleAutonomousEngineStatus,
+  handleConsoleAutonomousEngineSources,
+  handleConsoleAutonomousEngineRun,
+  handleConsoleAutonomousEngineValidate,
+  handleConsoleMasterEngineStatus,
+  handleConsoleMasterEngineSources,
+  handleConsoleMasterEngineRun,
+  handleConsoleMasterEngineMonitor,
+  handleConsoleMasterEngineDrmAnalyze,
 } from "./src/lib/server-api";
 import { adaptRoute } from "./src/lib/next-route-adapter";
 import { startAutonomousScheduler } from "./src/lib/scraper/scheduler.server";
@@ -225,6 +239,7 @@ async function startServer() {
   app.get("/api/console/core-engine/source", handleConsoleCoreEngineSource);
   app.get("/api/console/jobs", handleConsoleJobs);
   app.get("/api/console/ai/status", handleConsoleAiStatus);
+  app.get("/api/console/ai/nim-smoke-check", handleConsoleAiNimSmokeCheck);
   app.post("/api/console/ai/generate-queries", handleConsoleAiGenerateQueries);
   app.get("/api/console/ai/consortium-report", handleConsoleConsortiumReport);
   app.post("/api/console/ai/consortium-audit", handleConsoleConsortiumAudit);
@@ -248,6 +263,19 @@ async function startServer() {
   app.get("/api/console/tv-programs", handleConsoleTvPrograms);
   app.get("/api/console/poster", handleConsolePosterProxy);
   app.post("/api/console/vod/resolve-posters", handleConsoleVodResolvePosters);
+  app.get("/api/console/justwatch", handleConsoleJustWatch);
+  app.post("/api/console/justwatch/sync", handleConsoleJustWatchSync);
+  app.get("/api/console/cinemeta", handleConsoleCinemeta);
+  app.post("/api/console/cinemeta/sync", handleConsoleCinemetaSync);
+  app.get("/api/console/autonomous-engine/status", handleConsoleAutonomousEngineStatus);
+  app.get("/api/console/autonomous-engine/sources", handleConsoleAutonomousEngineSources);
+  app.post("/api/console/autonomous-engine/run", handleConsoleAutonomousEngineRun);
+  app.post("/api/console/autonomous-engine/validate", handleConsoleAutonomousEngineValidate);
+  app.get("/api/console/master-engine/status", handleConsoleMasterEngineStatus);
+  app.get("/api/console/master-engine/sources", handleConsoleMasterEngineSources);
+  app.post("/api/console/master-engine/run", handleConsoleMasterEngineRun);
+  app.post("/api/console/master-engine/monitor", handleConsoleMasterEngineMonitor);
+  app.post("/api/console/master-engine/drm/analyze", handleConsoleMasterEngineDrmAnalyze);
   app.get("/download/core-stream-engine.py", (_req, res) => {
     res.download(path.resolve(__dirname, "src/lib/core_stream_engine.py"), "core streamENGİNE.py");
   });

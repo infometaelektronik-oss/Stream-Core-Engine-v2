@@ -2,7 +2,6 @@
 import {
   dbAdmin as supabaseAdmin,
   getRawDb,
-  autoDeleteDeadStream,
   enqueueCrawlJobs,
   computeDynamicBatchSize,
   scheduleJobRetryOrDead,
@@ -20,7 +19,7 @@ import {
 import { smartFetch, pooled, telemetry } from "./fetch.server";
 import { classifyContent, smartHeuristicResolve, discoverTurkishUrlsWithGeminiGrounding } from "./nlp.server";
 import { classifyDeadStreamsWithAi, type DeadProbeCandidate } from "./dead-stream-ai.server";
-import { isGeminiQuotaCoolingDown } from "./gemini-quota.server";
+import { isNvidiaCoolingDown } from "./nvidia-nim.server";
 import { normKey } from "./epg.server";
 import { notify } from "./webhooks.server";
 import {
@@ -160,7 +159,7 @@ export async function runDiscovery(opts: { manual?: boolean } = {}): Promise<Dis
         hits = await discoverFromPortal(engine, rawQuery);
       } else {
         via = "gemini_ai";
-        const canUseGrounding = !isGeminiQuotaCoolingDown("grounding") && groundingBudget > 0;
+        const canUseGrounding = !isNvidiaCoolingDown().cooling && groundingBudget > 0;
         if (canUseGrounding) {
           groundingBudget -= 1;
         }
@@ -805,12 +804,19 @@ export async function runPendingVerification(
     const nowIso = new Date().toISOString();
     const assignedSlot = aiSlots[slotCursor++ % aiSlots.length];
 
-    // Immediately purge blocked sources (archive.org, non-playable embeds, etc.)
+    // Quarantine blocked sources non-destructively (Nomos Zero-Delete Guardrail)
     if (
       isBlockedMediaDomainOrUrl(row.stream_url, row.source, row.category, row.id) ||
       isNonPlayableEmbedUrl(row.stream_url)
     ) {
-      db.prepare("DELETE FROM autonomous_streams WHERE id = ?").run(row.id);
+      db.prepare(
+        `UPDATE autonomous_streams
+         SET status = 'quarantined',
+             is_active = 0,
+             quarantine_reason = 'Engelli/geçersiz kaynak [Nomos Kalkanı: Silinmeden karantinaya alındı]',
+             updated_at = ?
+         WHERE id = ?`
+      ).run(nowIso, row.id);
       summary.markedDead++;
       return;
     }
@@ -951,7 +957,16 @@ const QUARANTINE_DELETE_WINDOW_MS = 6 * 3600 * 1000; // 6 hours continuous quara
 
 export async function runHealthCheck(): Promise<HealthSummary> {
   telemetry.reset();
-  const limit = Math.max(48, computeDynamicBatchSize("health", CONCURRENCY));
+  const baseLimit = Math.max(48, computeDynamicBatchSize("health", CONCURRENCY));
+  let backlogQ = 0;
+  try {
+    const qRow = getRawDb()
+      .prepare("SELECT count(*) as c FROM autonomous_streams WHERE status = 'quarantined'")
+      .get() as { c: number } | undefined;
+    backlogQ = Number(qRow?.c || 0);
+  } catch {}
+  const limit = backlogQ > 500 ? Math.max(baseLimit, 240) : backlogQ > 100 ? Math.max(baseLimit, 140) : baseLimit;
+  const healthConcurrency = backlogQ > 500 ? Math.max(CONCURRENCY, 16) : Math.max(CONCURRENCY, 10);
   const updatedAt = new Date().toISOString();
   const summary: HealthSummary = {
     checked: 0,
@@ -984,7 +999,7 @@ export async function runHealthCheck(): Promise<HealthSummary> {
   ];
   const failedItems: Array<{ row: any; candidate: DeadProbeCandidate; transientFailure: boolean }> = [];
 
-  await pooled(rowsList, Math.max(CONCURRENCY, 10), async (row: any) => {
+  await pooled(rowsList, healthConcurrency, async (row: any) => {
     summary.checked += 1;
     const v = await validateStream(
       row.stream_url,

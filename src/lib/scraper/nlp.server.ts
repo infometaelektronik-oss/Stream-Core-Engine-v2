@@ -1,18 +1,13 @@
-// AI-assisted content categorization, normalization & autonomous query generation using Gemini 4 Hydrogen
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+// AI-assisted content categorization, normalization & autonomous query generation using NVIDIA NIM exclusively
 import {
-  formatFriendlyGeminiError,
-  getCachedGroundingResults,
-  getGeminiQuotaStatus,
-  isGeminiQuotaCoolingDown,
-  isQuotaOrRateLimitError,
-  runSerializedGrounding,
-  setCachedGroundingResults,
-  tripGeminiCooldown,
-  type GeminiQuotaStatus,
-} from "./gemini-quota.server";
+  NVIDIA_PRIMARY_MODEL,
+  getNvidiaNimStatus,
+  isNvidiaConfigured,
+  isNvidiaCoolingDown,
+  nvidiaNimChatJson,
+} from "./nvidia-nim.server";
 
-export const GEMINI_MODEL = "gemini-4-hydrogen";
+export const GEMINI_MODEL = NVIDIA_PRIMARY_MODEL;
 
 export interface StreamResolutionResult {
   title: string;
@@ -32,31 +27,36 @@ export interface AiEngineStatus {
   thinkingLevel: string;
   capabilities: string[];
   message: string;
-  quotaStatus?: GeminiQuotaStatus;
+  rateBudget?: {
+    limitPerMin: number;
+    safeLimitPerMin: number;
+    usedLastMin: number;
+    remainingThisMin: number;
+  };
+  activeModelCount?: number;
 }
 
 export function getAiEngineStatus(): AiEngineStatus {
-  const configured = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
-  const quotaStatus = getGeminiQuotaStatus();
-  const coolingDown = quotaStatus.generalCoolingDown || quotaStatus.groundingCoolingDown;
+  const status = getNvidiaNimStatus();
   return {
-    provider: "Google Gemini SDK (@google/genai)",
-    model: GEMINI_MODEL,
-    configured,
-    thinkingLevel: "LOW / HIGH",
-    quotaStatus,
+    provider: "NVIDIA NIM (integrate.api.nvidia.com)",
+    model: status.model,
+    configured: status.configured,
+    thinkingLevel: `${status.rateBudget.remainingThisMin}/${status.rateBudget.limitPerMin} RPM`,
+    rateBudget: status.rateBudget,
+    activeModelCount: status.activeModelCount,
     capabilities: [
-      "Google Search & URL Context Grounding (Gerçek Web Kaynak Keşfi)",
-      "Otonom Keşif Sorgusu Üretimi (DDizi, DiziPal, TRT, ATV, Show TV, Star TV, Kanal D, NOW)",
-      "Akış Başlık, Yıl, Bölüm (1→Son) & Yayıncı Normalizasyonu",
-      "Üçlü AI Konsorsiyumu (Gemini 4 Hydrogen + Claude Sonnet 5.5 + ChatGPT GPT-5) & 9 Alt Ajan",
-      "Otomatik Tekrar Temizleme, Ölü Akış Doğrulama ve Canlı/VOD Sınıflandırma",
+      "Tek AI Sağlayıcı: NVIDIA NIM (Ücretsiz 40 İstek/Dakika Limit Korumalı)",
+      "Derin Keşif Lideri: Nemotron 3 Ultra 550B (Canlı TV · Film · Dizi 1→Son Bölüm)",
+      "Nomos Sıfır-Silme Kalkanı: Otonom ajanlar hiçbir yayını silemez (yalnızca pasif/karantina)",
+      "Üçlü NVIDIA NIM Model Konsorsiyumu & 12 Canlı Rol Sözleşmesi",
+      "Otomatik Ayna Düzenleme, Ölü Akış Doğrulama ve Canlı/VOD Sınıflandırma",
     ],
-    message: !configured
-      ? "GEMINI_API_KEY tanımlı değil. Yapay zeka destekli Search/URL Context keşfi için ortam değişkeni olarak GEMINI_API_KEY ekleyin."
-      : coolingDown
-      ? `Gemini kota koruması aktif (${Math.ceil(Math.max(quotaStatus.generalRemainingSec, quotaStatus.groundingRemainingSec) / 60)} dk soğutma). Doğrudan Türk portal tarayıcıları ve yerel kural motoru kesintisiz çalışıyor.`
-      : "Gemini 4 Hydrogen (Search + URL Context) aktif — tam sistem denetimi, bölüm takibi ve otonom keşif hazır.",
+    message: !status.configured
+      ? "NVIDIA_API_KEY tanımlı değil. NVIDIA NIM yapay zekasını etkinleştirmek için Settings > Secrets paneline NVIDIA_API_KEY ekleyin."
+      : status.coolingDown
+      ? `NVIDIA NIM 40/dk hız sınırı koruması aktif (${status.cooldownRemainingSec} sn soğutma). Yerel kural motoru kesintisiz devam ediyor.`
+      : `NVIDIA NIM aktif (${status.activeModelCount} model hazır · kalan bütçe: ${status.rateBudget.remainingThisMin}/${status.rateBudget.limitPerMin} istek/dk).`,
   };
 }
 
@@ -64,142 +64,80 @@ const BLOCKED_GROUNDING_HOST_RE =
   /(archive\.org|github\.com|githubusercontent\.com|iptv-org|duckduckgo\.com|google\.com|youtube\.com|youtu\.be|facebook\.com|instagram\.com|twitter\.com|x\.com)/i;
 
 /**
- * Discovers real Turkish VOD / Live TV URLs using Gemini 4 Hydrogen with Google Search & URL Context grounding.
+ * Suggests real Turkish VOD / Live TV portal URLs using NVIDIA NIM exclusively.
  */
 export async function discoverTurkishUrlsWithGeminiGrounding(
   query: string,
   focus: "all" | "live_tv" | "movies" | "series" = "all"
 ): Promise<Array<{ url: string; title: string; source: string }>> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return [];
+  if (!isNvidiaConfigured() || isNvidiaCoolingDown().cooling) return [];
 
-  const cacheKey = `${focus}:${query}`;
-  const cached = getCachedGroundingResults(cacheKey);
-  if (cached) return cached;
+  const focusHint =
+    focus === "live_tv"
+      ? "Resmi Türk canlı TV yayın sayfaları (TRT, ATV, Show TV, Star TV, Kanal D, NOW, TV8)"
+      : focus === "series"
+      ? "Türk dizileri tam bölüm sayfaları (ddizi.tel, puhutv.com, trdiziizle.tv, kanald.com.tr, atv.com.tr)"
+      : focus === "movies"
+      ? "Güncel Türk sineması (1991-2026) ve Yeşilçam (1950-1990) tam film sayfaları (fullhdfilmizlesene, infilmizle, filmakinesi, hdfilmcehennemi)"
+      : "Türkçe Canlı TV, yerli dizi tam bölümler ve Türk sinema filmleri (archive.org ve github hariç)";
 
-  if (isGeminiQuotaCoolingDown("grounding")) {
-    return [];
-  }
-
-  return runSerializedGrounding(async () => {
-    const cachedAgain = getCachedGroundingResults(cacheKey);
-    if (cachedAgain) return cachedAgain;
-    if (isGeminiQuotaCoolingDown("grounding")) return [];
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        timeout: 18000,
-        headers: {
-          "User-Agent": "aistudio-build",
-        },
-      },
-    });
-
-    const focusHint =
-      focus === "live_tv"
-        ? "Resmi Türk canlı TV yayın sayfaları veya doğrudan HLS .m3u8 akış sayfaları (TRT, ATV, Show TV, Star TV, Kanal D, NOW, TV8)"
-        : focus === "series"
-        ? "Türk dizileri tam bölüm sayfaları (1. bölümden son bölüme kadar ddizi, puhutv, trdiziizle, dizipal, kanald, atv)"
-        : focus === "movies"
-        ? "Güncel Türk sineması (1990-2026) ve Yeşilçam (1950-1989) tam film izleme sayfaları (fullhdfilmizlesene, infilmizle, filmmakinesi)"
-        : "Türkçe Canlı TV, yerli dizi tam bölümler (1→son) ve Türk sinema filmleri (archive.org ve github hariç)";
-
-    const prompt = `Aşağıdaki keşif sorgusu için Google Search ve URL Context araçlarını kullanarak gerçek, erişilebilir Türkçe medya sayfalarının doğrudan URL'lerini bul.
-Arama Sorgusu: ${query}
-Odak: ${focusHint}
-Önemli Kurallar:
-- archive.org, github.com, iptv-org, fragman/short sitelerini KESİNLİKLE döndürme.
-- Bulduğun geçerli HTTPS URL'lerini liste halinde yaz ve her URL'nin ne içerdiğini kısaca belirt.`;
-
-    try {
-      const response = await Promise.race([
-        ai.models.generateContent({
-          model: GEMINI_MODEL,
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            tools: [{ googleSearch: {} }, { urlContext: {} }],
-            toolConfig: { includeServerSideToolInvocations: true },
-          },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("Gemini Search Grounding timeout")), 18000)
-        ),
-      ]);
-
-      const found = new Map<string, { url: string; title: string; source: string }>();
-
-      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-      for (const chunk of chunks as any[]) {
-        const uri = chunk?.web?.uri;
-        if (typeof uri === "string" && /^https?:\/\//i.test(uri) && !BLOCKED_GROUNDING_HOST_RE.test(uri)) {
-          found.set(uri, {
-            url: uri,
-            title: String(chunk?.web?.title || "Gemini Search Grounding").slice(0, 120),
-            source: "gemini_grounding",
-          });
-        }
-      }
-
-      const text = response.text ?? "";
-      const urlMatches = text.match(/https?:\/\/[^\s"'<>)\]]+/gi) || [];
-      for (const raw of urlMatches) {
-        const clean = raw.replace(/[.,;!?]+$/, "");
-        if (!BLOCKED_GROUNDING_HOST_RE.test(clean) && !found.has(clean)) {
-          found.set(clean, {
-            url: clean,
-            title: "Gemini 4 URL Context",
-            source: "gemini_url_context",
-          });
-        }
-      }
-
-      const items = Array.from(found.values()).slice(0, 15);
-      setCachedGroundingResults(cacheKey, items);
-      return items;
-    } catch (err: any) {
-      if (isQuotaOrRateLimitError(err)) {
-        tripGeminiCooldown("grounding", err);
-      } else {
-        console.info("[Gemini Grounding Fallback]:", formatFriendlyGeminiError(err));
-      }
-      return [];
-    }
+  const res = await nvidiaNimChatJson<{ items?: Array<{ url?: string; title?: string }> }>({
+    model: "nvidia/nemotron-3-ultra-550b-a55b",
+    fallbackModels: ["moonshotai/kimi-k3.1-pro", "qwen/qwen4-35b-a3b"],
+    systemPrompt:
+      "Sen Core Stream Engine'in en güçlü Derin Keşif Ajanısın (Canlı TV, Film, Dizi). Herkese açık resmi yayıncı ve Türkçe portal URL'lerini eksiksiz tara. archive.org, github.com, iptv-org, fragman sitelerini KESİNLİKLE döndürme. Hiçbir silme eylemi önerme. JSON: {\"items\": [{\"url\": string, \"title\": string}]}",
+    userPrompt: `Sorgu: ${query}\nOdak: ${focusHint}\nCanlı TV, uzun metraj film (Yeşilçam 1950-1989, Güncel Türk 1990-2026, Yabancı) ve dizi (1. bölümden son bölüme, 13 dijital platform dahil) için en fazla 15 farklı gerçek HTTPS portal veya yayıncı sayfası URL'si öner.`,
+    maxTokens: 900,
+    timeoutMs: 22_000,
   });
+
+  const found = new Map<string, { url: string; title: string; source: string }>();
+  for (const it of res?.data?.items || []) {
+    const uri = String(it?.url || "").trim();
+    if (/^https?:\/\//i.test(uri) && !BLOCKED_GROUNDING_HOST_RE.test(uri) && !found.has(uri)) {
+      found.set(uri, {
+        url: uri,
+        title: String(it?.title || "NVIDIA NIM Keşfi").slice(0, 120),
+        source: "nvidia_nim",
+      });
+    }
+  }
+  return Array.from(found.values()).slice(0, 15);
 }
 
 /**
- * Generates autonomous Turkish IPTV / Movie / Series discovery queries using Gemini 4 Hydrogen.
- * Explicitly fails if GEMINI_API_KEY is missing or the Gemini request fails (never spoofs AI output).
+ * Generates autonomous Turkish IPTV / Movie / Series discovery queries using NVIDIA NIM exclusively.
  */
 export async function generateAutonomousDiscoveryQueries(opts: {
   existingQueries?: string[];
   focus?: "all" | "live_tv" | "movies" | "series";
   count?: number;
 }): Promise<Array<{ engine: string; query: string; reasoning: string }>> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const count = Math.min(Math.max(opts.count || 6, 1), 12);
+  const count = Math.min(Math.max(opts.count || 10, 1), 15);
   const focus = opts.focus || "all";
   const recent = (opts.existingQueries || []).slice(-15);
 
-  const prompt = `Sen Core Stream Engine otonom IPTV keşif sistemi için çalışan keşif planlama motorusun.
-DuckDuckGo, GitHub, archive.org veya iptv-org KULLANMADAN çalışacak ${count} adet yeni, benzersiz Türk Canlı TV, yerli dizi (1. bölümden son bölüme), Yeşilçam (1950-1989) ve Güncel Türk Sineması (1990-2026) keşif hedefi/sorgusu üret.
+  const prompt = `Sen Core Stream Engine otonom IPTV sisteminin en güçlü Derin Keşif Liderisin (Nemotron 3 Ultra 550B).
+Görevin: DuckDuckGo, GitHub, archive.org veya iptv-org KULLANMADAN çalışacak ${count} adet yeni, benzersiz, maksimum kapsamlı keşif hedefi üretmek:
+1. Canlı TV (Ulusal, Haber, Spor, Belgesel, Yerel, Çocuk, Müzik)
+2. Film (Yeşilçam 1950-1989, Güncel Türk Sineması 1990-2026, Yabancı FHD/4K)
+3. Dizi (1. bölümden son bölüme tam sezon, 13 dijital platform: Netflix, Disney+, Prime Video, Max, Apple TV+, TOD/beIN, D-Smart Go, Turkcell TV+, BluTV, Gain, Exxen, PuhuTV, Tabii)
 
 Odak Alanı: ${focus}
 Mevcut Sorgular (bunları tekrarlama): ${JSON.stringify(recent)}
 
 Sadece şu engine değerlerinden birini seç:
-- "ddizi" (https://www.ddizi.tel/ bölüm ve dizi taraması için)
-- "dizipal" (https://dizipal1595.com/ dizi/film taraması için)
-- "official_tr" (TRT, ATV, Show TV, Star TV, Kanal D, NOW, DaionCDN ulusal yayın akışları için)
-- "vod_portals" (FullHDFilmİzlesene, İnFilmİzle, FilmMakinesi, PuhuTV, TRDiziİzle açık sinema ve dizi katalogları için)
-- "cdn_scanner" (Doğrudan Türk yayıncı canlı yayın / HLS düğüm keşfi için)
-- "gemini_ai" (Otonom Türkçe medya keşfi için)
+- "ddizi"
+- "dizipal"
+- "official_tr"
+- "vod_portals"
+- "cdn_scanner"
+- "nvidia_ai"
 
 JSON döndür: {"queries": [{"engine": "...", "query": "...", "reasoning": "..."}]}`;
 
   const allowedEngines = new Set([
+    "nvidia_ai",
     "gemini_ai",
     "ddizi",
     "dizipal",
@@ -221,93 +159,31 @@ JSON döndür: {"queries": [{"engine": "...", "query": "...", "reasoning": "..."
         reasoning: item.reasoning || defaultReason,
       }));
 
-  const runDiscoveryPlannerFallback = async (): Promise<
-    Array<{ engine: string; query: string; reasoning: string }>
-  > => {
-    const { runRoleStructuredTask } = await import("./ai-router.server");
-    const res = await runRoleStructuredTask<{
-      queries?: Array<{ engine?: string; query?: string; reasoning?: string }>;
-    }>(
-      "discovery_planner",
-      "Sen Otonom Keşif ve Sorgu Planlayıcı Ajanısın. Verilen odak alanına göre yeni Türkçe dizi, sinema ve canlı TV keşif sorguları üret.",
-      prompt,
-      () => ({ queries: [] })
-    );
-    const items = Array.isArray(res.data?.queries) ? res.data.queries : [];
-    const cleaned = normalizeItems(items, `${res.provider}:${res.model} otonom önerisi`);
-    if (cleaned.length > 0) return cleaned;
-    return [];
-  };
-
-  if (!apiKey || isGeminiQuotaCoolingDown("general")) {
-    const viaRouter = await runDiscoveryPlannerFallback();
-    if (viaRouter.length > 0) return viaRouter;
-    throw new Error(
-      !apiKey
-        ? "GEMINI_API_KEY tanımlı değil ve alternatif OpenRouter/OpenAI keşif planlayıcısı yanıt vermedi."
-        : formatFriendlyGeminiError({ status: 429 })
-    );
+  if (!isNvidiaConfigured()) {
+    throw new Error("NVIDIA_API_KEY tanımlı değil. Settings > Secrets panelinden NVIDIA_API_KEY ekleyin.");
+  }
+  if (isNvidiaCoolingDown().cooling) {
+    throw new Error("NVIDIA NIM 40/dk hız sınırı soğutmasında — birkaç saniye sonra tekrar deneyin.");
   }
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      timeout: 15000,
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
+  const res = await nvidiaNimChatJson<
+    | Array<{ engine?: string; query?: string; reasoning?: string }>
+    | { queries?: Array<{ engine?: string; query?: string; reasoning?: string }> }
+  >({
+    model: "nvidia/nemotron-3-ultra-550b-a55b",
+    fallbackModels: ["moonshotai/kimi-k3.1-pro", "qwen/qwen4-35b-a3b"],
+    systemPrompt: "Sen Derin Keşif ve Sorgu Planlayıcı Ajanısın. Hiçbir silme önerme. Sadece geçerli JSON döndür.",
+    userPrompt: prompt,
+    maxTokens: 1100,
+    timeoutMs: 24_000,
   });
 
-  let response;
-  try {
-    response = await Promise.race([
-      ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                engine: { type: Type.STRING },
-                query: { type: Type.STRING },
-                reasoning: { type: Type.STRING },
-              },
-              required: ["engine", "query", "reasoning"],
-            },
-          },
-        },
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Gemini 4 Hydrogen yanıt süresi aşıldı (15sn) — lütfen tekrar deneyin.")), 15000)
-      ),
-    ]);
-  } catch (err: any) {
-    if (isQuotaOrRateLimitError(err)) {
-      tripGeminiCooldown("general", err);
-    }
-    const viaRouter = await runDiscoveryPlannerFallback();
-    if (viaRouter.length > 0) return viaRouter;
-    throw new Error(formatFriendlyGeminiError(err));
+  if (!res) {
+    throw new Error("NVIDIA NIM sorgu üretimi şu an yanıt vermedi (40/dk limit veya bağlantı hatası).");
   }
 
-  const text = (response.text ?? "").trim();
-  if (!text) {
-    const viaRouter = await runDiscoveryPlannerFallback();
-    if (viaRouter.length > 0) return viaRouter;
-    throw new Error("Gemini 4 Hydrogen boş yanıt döndürdü.");
-  }
-
-  const parsedRaw = JSON.parse(text) as
-    | Array<{ engine: string; query: string; reasoning: string }>
-    | { queries?: Array<{ engine: string; query: string; reasoning: string }> };
-  const parsed = Array.isArray(parsedRaw) ? parsedRaw : parsedRaw.queries || [];
-
-  return normalizeItems(parsed, "Gemini 4 Hydrogen otonom önerisi");
+  const parsed = Array.isArray(res.data) ? res.data : res.data?.queries || [];
+  return normalizeItems(parsed, `NVIDIA NIM (${res.model}) otonom önerisi`);
 }
 
 /**
@@ -489,7 +365,7 @@ export function smartHeuristicResolve(stream: {
 }
 
 /**
- * Resolves a single stream with Google Gemini 4 Hydrogen API
+ * Resolves a single stream with NVIDIA NIM exclusively.
  */
 export async function resolveStreamWithGemini(stream: {
   id?: string;
@@ -500,83 +376,35 @@ export async function resolveStreamWithGemini(stream: {
   source?: string;
   source_website?: string;
 }): Promise<StreamResolutionResult> {
-  const apiKey = process.env.GEMINI_API_KEY;
-
-  if (apiKey && !isGeminiQuotaCoolingDown("general")) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            "User-Agent": "aistudio-build",
-          },
-        },
-      });
-
-      const prompt = `Sen dünya çapında ve özellikle Türkiye'deki IPTV, canlı televizyon, radyo, sinema filmi ve dizi akışlarını inceleyen uzman bir yapay zekasın.
-Aşağıda verilen akış linkini, mevcut başlığını ve domain bilgilerini incele.
-Eğer başlık "Bilinmeyen", "Untitled" veya anlamsızsa, akış linkinin URL yapısından gerçek kanal, film veya yayın ismini tespit et.
-Özellikle Türkiye kanalları (TRT kanalları, ATV, Kanal D, Star TV, Show TV, NOW TV, TV8, Sözcü TV, Halk TV, Tele1, Habertürk, CNN Türk, NTV vb.) için standart resmi Türkçe kanal ismini yaz.
-
-İncelenecek Akış Verisi:
-- Başlık: ${stream.title || "Bilinmeyen"}
-- URL: ${stream.stream_url}
-- Kaynak Site: ${stream.source_website || stream.source || "Bilinmiyor"}
-- Mevcut Kategori: ${stream.category || "Bilinmiyor"}
-
-JSON Formatında döndür:
-{
-  "title": "Temizlenmiş, standart ve doğru kanal / film adı",
-  "type": "live_tv | movie | series | radio",
-  "category": "Ulusal | Haber | Spor | Belgesel | Sinema | Dizi | Çocuk | Müzik | Eğlence | Dini | Radyo | Diğer",
-  "quality": "4K | 1080P | 720P | 480P | SD | AUDIO",
-  "isTurkish": true / false,
-  "reasoning": "Kısa açıklama"
-}`;
-
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              type: { type: Type.STRING },
-              category: { type: Type.STRING },
-              quality: { type: Type.STRING },
-              isTurkish: { type: Type.BOOLEAN },
-              reasoning: { type: Type.STRING },
-            },
-            required: ["title", "type", "category"],
-          },
-        },
-      });
-
-      const jsonStr = (response.text ?? "").trim();
-      if (jsonStr) {
-        const parsed = JSON.parse(jsonStr);
-        const validTypes = ["live_tv", "movie", "series", "radio"] as const;
-        const mappedType = validTypes.includes(parsed.type) ? parsed.type : "live_tv";
-
-        return {
-          title: parsed.title || stream.title || "Bilinmeyen Akış",
-          type: mappedType,
-          category: parsed.category || "Diğer",
-          quality: parsed.quality || "720P",
-          geo_country: parsed.isTurkish ? "TR" : null,
-          confidence: 0.98,
-          reasoning: parsed.reasoning,
-        };
-      }
-    } catch (err: any) {
-      if (isQuotaOrRateLimitError(err)) {
-        tripGeminiCooldown("general", err);
-      } else {
-        console.info("[Gemini AI classify fallback]:", formatFriendlyGeminiError(err));
-      }
+  if (isNvidiaConfigured() && !isNvidiaCoolingDown().cooling) {
+    const res = await nvidiaNimChatJson<{
+      title?: string;
+      type?: "live_tv" | "movie" | "series" | "radio";
+      category?: string;
+      quality?: string;
+      isTurkish?: boolean;
+      reasoning?: string;
+    }>({
+      model: NVIDIA_PRIMARY_MODEL,
+      systemPrompt:
+        'IPTV/VOD akış sınıflandırıcısısın. JSON döndür: {"title": string, "type": "live_tv"|"movie"|"series"|"radio", "category": string, "quality": string, "isTurkish": boolean, "reasoning": string}',
+      userPrompt: `Başlık: ${stream.title || "Bilinmeyen"}\nURL: ${stream.stream_url}\nKaynak: ${
+        stream.source_website || stream.source || "Bilinmiyor"
+      }\nKategori: ${stream.category || "Bilinmiyor"}`,
+      timeoutMs: 12_000,
+    });
+    if (res?.data?.title) {
+      const validTypes = ["live_tv", "movie", "series", "radio"] as const;
+      const mappedType = res.data.type && validTypes.includes(res.data.type) ? res.data.type : "live_tv";
+      return {
+        title: res.data.title || stream.title || "Bilinmeyen Akış",
+        type: mappedType,
+        category: res.data.category || "Diğer",
+        quality: res.data.quality || "720P",
+        geo_country: res.data.isTurkish ? "TR" : null,
+        confidence: 0.96,
+        reasoning: res.data.reasoning,
+      };
     }
   }
 
@@ -584,7 +412,7 @@ JSON Formatında döndür:
 }
 
 /**
- * Batch resolves multiple streams at once using Gemini 4 Hydrogen for maximum speed
+ * Batch resolves multiple streams at once using NVIDIA NIM exclusively.
  */
 export async function batchResolveStreamsWithGemini(
   streams: Array<{ id: string; title?: string; stream_url: string; category?: string }>
@@ -592,84 +420,51 @@ export async function batchResolveStreamsWithGemini(
   const results = new Map<string, StreamResolutionResult>();
   if (!streams.length) return results;
 
-  const apiKey = process.env.GEMINI_API_KEY;
-
-  if (apiKey && !isGeminiQuotaCoolingDown("general")) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            "User-Agent": "aistudio-build",
-          },
-        },
-      });
-
-      const streamList = streams.map((s, idx) => ({
-        index: idx,
-        id: s.id,
-        currentTitle: s.title || "Bilinmeyen",
-        url: s.stream_url,
-      }));
-
-      const prompt = `Sen profesyonel IPTV akış analiz motorusun. Aşağıdaki ${streams.length} adet akışın linklerini ve başlıklarını analiz et.
-Her biri için gerçek kanal veya film/dizi adını tespit et. Türkiye kanallarını standart resmi Türkçe adıyla adlandır ve isTurkish: true yap.
-
-Akış Listesi:
-${JSON.stringify(streamList, null, 2)}`;
-
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                title: { type: Type.STRING },
-                type: { type: Type.STRING },
-                category: { type: Type.STRING },
-                quality: { type: Type.STRING },
-                isTurkish: { type: Type.BOOLEAN },
-              },
-              required: ["id", "title", "type", "category"],
-            },
-          },
-        },
-      });
-
-      const jsonStr = (response.text ?? "").trim();
-      if (jsonStr) {
-        const items = JSON.parse(jsonStr) as Array<{
+  if (isNvidiaConfigured() && !isNvidiaCoolingDown().cooling) {
+    const streamList = streams.map((s, idx) => ({
+      index: idx,
+      id: s.id,
+      currentTitle: s.title || "Bilinmeyen",
+      url: s.stream_url,
+    }));
+    const res = await nvidiaNimChatJson<
+      | Array<{
           id: string;
           title: string;
           type: "live_tv" | "movie" | "series" | "radio";
           category: string;
           quality?: string;
           isTurkish?: boolean;
-        }>;
-
-        for (const item of items) {
-          results.set(item.id, {
-            title: item.title,
-            type: item.type || "live_tv",
-            category: item.category || "Diğer",
-            quality: item.quality || "720P",
-            geo_country: item.isTurkish ? "TR" : null,
-            confidence: 0.98,
-          });
+        }>
+      | {
+          items?: Array<{
+            id: string;
+            title: string;
+            type: "live_tv" | "movie" | "series" | "radio";
+            category: string;
+            quality?: string;
+            isTurkish?: boolean;
+          }>;
         }
-      }
-    } catch (err: any) {
-      if (isQuotaOrRateLimitError(err)) {
-        tripGeminiCooldown("general", err);
-      } else {
-        console.info("[Gemini Batch Fallback]:", formatFriendlyGeminiError(err));
-      }
+    >({
+      model: NVIDIA_PRIMARY_MODEL,
+      systemPrompt:
+        'Profesyonel IPTV akış analiz motorusun. Her akış için gerçek ad, tip, kategori, kalite ve isTurkish üret. JSON döndür: {"items": [{"id": string, "title": string, "type": "live_tv"|"movie"|"series"|"radio", "category": string, "quality": string, "isTurkish": boolean}]}',
+      userPrompt: `Akış Listesi:\n${JSON.stringify(streamList, null, 2)}`,
+      timeoutMs: 14_000,
+    });
+
+    const items = Array.isArray(res?.data) ? res.data : res?.data?.items || [];
+    for (const item of items) {
+      if (!item?.id) continue;
+      results.set(item.id, {
+        title: item.title,
+        type: item.type || "live_tv",
+        category: item.category || "Diğer",
+        quality: item.quality || "720P",
+        geo_country: item.isTurkish ? "TR" : null,
+        confidence: 0.96,
+      });
     }
   }
 

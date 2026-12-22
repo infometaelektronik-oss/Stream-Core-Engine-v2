@@ -1,8 +1,8 @@
 ---
 roleId: quality_shield
 title: Kalite, CORS & Oynatıcı Kalkanı Ajanı
-primaryModel: OpenRouter (cohere/command-a)
-fallbackModels: openai/gpt-5, gemini-4-hydrogen, deepseek-chat, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (z-ai/glm-5.3-flash)
+fallbackModels: nvidia/nemotron-3.5-lightning-30b-a3b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

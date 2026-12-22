@@ -1,7 +1,10 @@
-// Triple AI Agent Consortium: Gemini 4 Hydrogen + Claude Sonnet 5.5 + ChatGPT (GPT-5 Latest)
+// Triple NVIDIA NIM AI Agent Consortium:
+//   1. Nemotron 3 Ultra 550B (nvidia/nemotron-3-ultra-550b-a55b)
+//   2. Kimi K3.1 Pro (moonshotai/kimi-k3.1-pro via NVIDIA NIM)
+//   3. Qwen 4 35B (qwen/qwen4-35b-a3b via NVIDIA NIM)
 // Coordinates 3 autonomous Master AI Agents and 9 specialized Sub-Agents to audit, classify, repair, and report on the entire system.
+// Uses NVIDIA NIM exclusively (40 RPM free-tier safe rate limit).
 
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { cleanLegacyDiscoveryQueries, extractVodMetadata, getRawDb, withTransaction } from "../db";
 import { deduplicateLiveChannelsInDb, resolveChannelFromUrl } from "./channel-resolver";
 import {
@@ -14,11 +17,28 @@ import {
   isNewsStreamOrProgram,
 } from "../turkish-cinema-classifier";
 import {
-  formatFriendlyGeminiError,
-  isGeminiQuotaCoolingDown,
-  isQuotaOrRateLimitError,
-  tripGeminiCooldown,
-} from "./gemini-quota.server";
+  isNvidiaConfigured,
+  isNvidiaCoolingDown,
+  nvidiaNimChatJson,
+} from "./nvidia-nim.server";
+
+export const CONSORTIUM_MODELS = {
+  nemotron: {
+    id: "nemotron_ultra",
+    name: "Nemotron 3 Ultra 550B" as const,
+    modelId: "nvidia/nemotron-3-ultra-550b-a55b",
+  },
+  kimi: {
+    id: "kimi_k3_pro_nim",
+    name: "Kimi K3.1 Pro (NIM)" as const,
+    modelId: "moonshotai/kimi-k3.1-pro",
+  },
+  qwen: {
+    id: "qwen4_35b_nim",
+    name: "Qwen 4 35B (NIM)" as const,
+    modelId: "qwen/qwen4-35b-a3b",
+  },
+};
 
 export interface SubAgentReport {
   id: string;
@@ -30,7 +50,7 @@ export interface SubAgentReport {
 }
 
 export interface AgentResult {
-  agentName: "Gemini 4 Hydrogen" | "ChatGPT (GPT-5 Latest)" | "Claude Sonnet 5.5";
+  agentName: "Nemotron 3 Ultra 550B" | "Kimi K3.1 Pro (NIM)" | "Qwen 4 35B (NIM)";
   modelId: string;
   title: string;
   category: string;
@@ -54,8 +74,8 @@ export interface TriConsortiumConsensus {
 }
 
 export interface ConsortiumMasterAgentAudit {
-  id: "gemini_4" | "claude_sonnet_5_5" | "chatgpt_gpt5";
-  name: "Gemini 4 Hydrogen" | "Claude Sonnet 5.5" | "ChatGPT (GPT-5 Latest)";
+  id: "nemotron_ultra" | "kimi_k3_pro_nim" | "qwen4_35b_nim";
+  name: "Nemotron 3 Ultra 550B" | "Kimi K3.1 Pro (NIM)" | "Qwen 4 35B (NIM)";
   modelId: string;
   role: string;
   status: "active" | "ready";
@@ -106,20 +126,39 @@ export interface ConsortiumSystemReport {
   summaryText: string;
 }
 
-/**
- * Agent 1: Gemini 4 Hydrogen + 3 Alt Ajan
- * Fast stream protocol, Google Search/URL Context grounding & CDN metadata analyzer
- */
-async function runGeminiAgent(stream: {
+type StreamCandidate = {
   id?: string;
   title?: string;
   stream_url: string;
   category?: string;
   source?: string;
-}): Promise<AgentResult> {
+};
+
+type ParsedAgentJson = {
+  title?: string;
+  category?: string;
+  type?: string;
+  quality?: string;
+  country?: string;
+  confidence?: number;
+  reasoning?: string;
+};
+
+function normalizeType(t: unknown): AgentResult["type"] {
+  const s = String(t || "").toLowerCase();
+  if (s === "movie" || s === "series" || s === "radio" || s === "live_tv") return s;
+  return "live_tv";
+}
+
+/**
+ * Agent 1: NVIDIA Nemotron 3 Ultra 550B + 3 Alt Ajan
+ * Stream protocol, CDN metadata & series episode analyzer
+ */
+async function runNemotronAgent(stream: StreamCandidate): Promise<AgentResult> {
+  const nimReady = isNvidiaConfigured() && !isNvidiaCoolingDown().cooling;
   const defaultSubAgents = (title: string, quality: string): SubAgentReport[] => [
     {
-      id: "gem_cdn",
+      id: "nem_cdn",
       name: "CDN & HLS Manifest Alt Ajanı",
       role: "Protokol & Bitrate Çözümleme",
       status: "completed",
@@ -127,15 +166,15 @@ async function runGeminiAgent(stream: {
       metric: quality,
     },
     {
-      id: "gem_ground",
-      name: "Search & URL Context Alt Ajanı",
-      role: "Google Grounding Kaynak Doğrulama",
-      status: process.env.GEMINI_API_KEY ? "active" : "completed",
+      id: "nem_nim",
+      name: "NVIDIA NIM Kaynak Doğrulama Alt Ajanı",
+      role: "Alan Adı & Başlık Eşleştirme",
+      status: nimReady ? "active" : "completed",
       finding: `Kaynak domain ve başlık eşleştirmesi: ${title}`,
-      metric: process.env.GEMINI_API_KEY ? "Grounding Aktif" : "Heuristik Hazır",
+      metric: nimReady ? "NIM Aktif" : "Heuristik Hazır",
     },
     {
-      id: "gem_ep",
+      id: "nem_ep",
       name: "Dizi Bölüm & Yıl İzleme Alt Ajanı",
       role: "1. Bölümden Son Bölüme Sıralama",
       status: "completed",
@@ -144,15 +183,9 @@ async function runGeminiAgent(stream: {
     },
   ];
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (apiKey && !isGeminiQuotaCoolingDown("general")) {
+  if (nimReady) {
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-      });
-
-      const prompt = `Sen Core Stream Engine bünyesindeki 1. Uzman Ajan: Gemini 4 Hydrogen'sin.
+      const prompt = `Sen Core Stream Engine bünyesindeki 1. Uzman Ajan: NVIDIA Nemotron 3 Ultra 550B'sin.
 Görevin: Akış URL'sindeki CDN mimarisini, dosya yolunu ve parametreleri analiz ederek gerçek kanal/film/dizi adını ve kategorisini tespit etmek.
 Özellikle Türkiye ulusal ve yerel kanallarını (TRT, Kanal D, Star TV, ATV, Show TV, TV8, NOW, Sözcü, Haber Global, vb.) resmi adıyla etiketle.
 
@@ -162,7 +195,7 @@ Akış:
 - Kaynak: ${stream.source || "Bilinmiyor"}
 - Kategori: ${stream.category || "Diğer"}
 
-JSON döndür:
+Sadece JSON döndür:
 {
   "title": "Doğrulanmış Temiz Başlık",
   "category": "Ulusal | Haber | Spor | Belgesel | Sinema | Dizi | Çocuk | Müzik | Eğlence | Yerel | Dini | Diğer",
@@ -173,49 +206,33 @@ JSON döndür:
   "reasoning": "Tespit gerekçesi"
 }`;
 
-      const res = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              category: { type: Type.STRING },
-              type: { type: Type.STRING },
-              quality: { type: Type.STRING },
-              country: { type: Type.STRING },
-              confidence: { type: Type.NUMBER },
-              reasoning: { type: Type.STRING },
-            },
-            required: ["title", "category", "type"],
-          },
-        },
+      const nimRes = await nvidiaNimChatJson<ParsedAgentJson>({
+        model: CONSORTIUM_MODELS.nemotron.modelId,
+        userPrompt: prompt,
+        systemPrompt: "Sen IPTV/VOD CDN analiz uzmanısın. Yalnızca geçerli JSON üret.",
+        maxTokens: 450,
+        timeoutMs: 14000,
       });
 
-      const parsed = JSON.parse(res.text || "{}");
-      const finalTitle = parsed.title || stream.title || "Gemini Çözümlendi";
-      const finalQuality = parsed.quality || "1080P";
-      return {
-        agentName: "Gemini 4 Hydrogen",
-        modelId: "gemini-4-hydrogen",
-        title: finalTitle,
-        category: parsed.category || "Diğer",
-        type: (["live_tv", "movie", "series", "radio"].includes(parsed.type) ? parsed.type : "live_tv") as any,
-        quality: finalQuality,
-        country: parsed.country || "TR",
-        confidence: parsed.confidence || 0.97,
-        reasoning: parsed.reasoning || "Gemini 4 Hydrogen CDN ve Search Grounding analizi tamamlandı.",
-        subAgents: defaultSubAgents(finalTitle, finalQuality),
-      };
-    } catch (err: any) {
-      if (isQuotaOrRateLimitError(err)) {
-        tripGeminiCooldown("general", err);
-      } else {
-        console.info("[Gemini Agent Fallback]:", formatFriendlyGeminiError(err));
+      const parsed = nimRes?.data;
+      if (parsed) {
+        const finalTitle = parsed.title || stream.title || "Nemotron Çözümlendi";
+        const finalQuality = parsed.quality || "1080P";
+        return {
+          agentName: CONSORTIUM_MODELS.nemotron.name,
+          modelId: nimRes.model,
+          title: finalTitle,
+          category: parsed.category || "Diğer",
+          type: normalizeType(parsed.type),
+          quality: finalQuality,
+          country: parsed.country || "TR",
+          confidence: typeof parsed.confidence === "number" ? parsed.confidence : 0.97,
+          reasoning: parsed.reasoning || "NVIDIA Nemotron 3 Ultra 550B CDN ve protokol analizi tamamlandı.",
+          subAgents: defaultSubAgents(finalTitle, finalQuality),
+        };
       }
+    } catch (err: any) {
+      console.info("[Nemotron Ultra NIM Fallback]:", err?.message || err);
     }
   }
 
@@ -223,33 +240,126 @@ JSON döndür:
   const title = rule?.title || stream.title || "Bilinmeyen Akış";
   const quality = rule?.quality_tier || "1080P";
   return {
-    agentName: "Gemini 4 Hydrogen",
-    modelId: "gemini-4-hydrogen",
+    agentName: CONSORTIUM_MODELS.nemotron.name,
+    modelId: CONSORTIUM_MODELS.nemotron.modelId,
     title,
     category: rule?.category || "Genel",
     type: "live_tv",
     quality,
     country: rule?.geo_country || "TR",
     confidence: 0.94,
-    reasoning: "Gemini 4 Hydrogen yerel kural matrisi ve CDN imzasıyla ayrıştırıldı.",
+    reasoning: "Nemotron Ultra yerel kural matrisi ve CDN imzasıyla ayrıştırıldı.",
     subAgents: defaultSubAgents(title, quality),
   };
 }
 
 /**
- * Agent 2: ChatGPT (GPT-5 Latest) + 3 Alt Ajan
- * Taxonomy, language normalization, dedup & international registry cross-checker
+ * Agent 2: Kimi K3.1 Pro (NVIDIA NIM) + 3 Alt Ajan
+ * Deep Turkish broadcaster audit, compliance, passive retry & cinema classification validator
  */
-async function runChatGptAgent(stream: {
-  id?: string;
-  title?: string;
-  stream_url: string;
-  category?: string;
-  source?: string;
-}): Promise<AgentResult> {
+async function runKimiNimAgent(stream: StreamCandidate): Promise<AgentResult> {
   const buildSubAgents = (title: string, category: string): SubAgentReport[] => [
     {
-      id: "gpt_tax",
+      id: "ds_tr_group",
+      name: "Yayıncı Grubu Denetim Alt Ajanı",
+      role: "RTÜK & Ulusal Kanal Kontrolü",
+      status: "completed",
+      finding: `Yayıncı doğrulandı: ${title} (${category})`,
+      metric: "TR Doğrulandı",
+    },
+    {
+      id: "ds_cinema_era",
+      name: "Yeşilçam vs Güncel Sinema Alt Ajanı",
+      role: "Yıl & Ülke Ayrımı",
+      status: "completed",
+      finding: "Yabancı siyah-beyaz Archive.org filmleri ayrıştırıldı.",
+      metric: "1950-1989 / 1990+",
+    },
+    {
+      id: "ds_dead_guard",
+      name: "Ölü Yayın & Kalite Güvenlik Alt Ajanı",
+      role: "2-3 Tekrar Probe & Tasfiye",
+      status: "completed",
+      finding: "3 kez başarısız olan kırık linkler için otomatik tasfiye kuralı aktif.",
+      metric: "3x Retry Guard",
+    },
+  ];
+
+  if (isNvidiaConfigured() && !isNvidiaCoolingDown().cooling) {
+    try {
+      const nimRes = await nvidiaNimChatJson<ParsedAgentJson>({
+        model: CONSORTIUM_MODELS.kimi.modelId,
+        systemPrompt:
+          "Sen 2. Uzman Ajan: Kimi K3.1 Pro (NVIDIA NIM) bölgesel yayıncı denetçisisin. Sadece geçerli JSON döndür.",
+        userPrompt: `Şu IPTV/VOD akışını Türkiye yayıncı ve sinema dönemi standartlarına göre doğrula ve sadece JSON döndür:
+URL: ${stream.stream_url}
+Başlık: ${stream.title || "Bilinmeyen"}
+Kaynak: ${stream.source || "Bilinmiyor"}
+Gerekli alanlar: title, category, type (live_tv|movie|series|radio), quality, country, reasoning`,
+        maxTokens: 550,
+        timeoutMs: 18000,
+      });
+
+      const content = nimRes?.data;
+      if (content) {
+        const finalTitle = content.title || stream.title || "Kimi K3.1 Pro Çözümlendi";
+        const finalCategory = content.category || "Diğer";
+        return {
+          agentName: CONSORTIUM_MODELS.kimi.name,
+          modelId: nimRes.model,
+          title: finalTitle,
+          category: finalCategory,
+          type: normalizeType(content.type),
+          quality: content.quality || "1080P",
+          country: content.country || "TR",
+          confidence: typeof content.confidence === "number" ? content.confidence : 0.97,
+          reasoning: content.reasoning || "Kimi K3.1 Pro (NVIDIA NIM) bölgesel denetimi tamamlandı.",
+          subAgents: buildSubAgents(finalTitle, finalCategory),
+        };
+      }
+    } catch (err: any) {
+      console.info("[Kimi K3.1 Pro NIM Fallback]:", err?.message || err);
+    }
+  }
+
+  const rule = resolveChannelFromUrl(stream.stream_url, stream.title);
+  let category = rule?.category || stream.category || "Ulusal";
+  let title = rule?.title || stream.title || "Kanal";
+  const urlLower = stream.stream_url.toLowerCase();
+
+  if (/kanald|teve2|duhnet/.test(urlLower)) {
+    title = urlLower.includes("teve2") ? "teve2 HD" : "Kanal D HD";
+    category = "Ulusal";
+  } else if (/startv|ntv|kral/.test(urlLower)) {
+    title = urlLower.includes("ntv") ? "NTV HD" : "Star TV HD";
+    category = urlLower.includes("ntv") ? "Haber" : "Ulusal";
+  } else if (/ciner|showtv|haberturk/.test(urlLower)) {
+    title = urlLower.includes("haberturk") ? "Habertürk TV HD" : "Show TV HD";
+    category = urlLower.includes("haberturk") ? "Haber" : "Ulusal";
+  }
+
+  return {
+    agentName: CONSORTIUM_MODELS.kimi.name,
+    modelId: CONSORTIUM_MODELS.kimi.modelId,
+    title,
+    category,
+    type: urlLower.includes("film") ? "movie" : urlLower.includes("dizi") ? "series" : "live_tv",
+    quality: "1080P",
+    country: "TR",
+    confidence: 0.95,
+    reasoning: "Kimi K3.1 Pro yerel kural denetimi: RTÜK ve Türk yayın grupları doğrultusunda resmi kanal adı ve kategori doğrulandı.",
+    subAgents: buildSubAgents(title, category),
+  };
+}
+
+/**
+ * Agent 3: Qwen 4 35B (NVIDIA NIM) + 3 Alt Ajan
+ * Taxonomy, language normalization, dedup & metadata cross-checker
+ */
+async function runQwenNimAgent(stream: StreamCandidate): Promise<AgentResult> {
+  const buildSubAgents = (title: string, category: string): SubAgentReport[] => [
+    {
+      id: "lm_tax",
       name: "Taksonomi & İsim Temizleme Alt Ajanı",
       role: "Başlık Standardizasyonu",
       status: "completed",
@@ -257,7 +367,7 @@ async function runChatGptAgent(stream: {
       metric: category,
     },
     {
-      id: "gpt_dedup",
+      id: "lm_dedup",
       name: "Tekrar & Ayna Birleştirme Alt Ajanı",
       role: "Mükerrer Kanal Denetimi",
       status: "completed",
@@ -265,7 +375,7 @@ async function runChatGptAgent(stream: {
       metric: "Maks 3 Ayna",
     },
     {
-      id: "gpt_meta",
+      id: "lm_meta",
       name: "Yayın Yılı & Yayıncı Alt Ajanı",
       role: "Yeşilçam / Güncel Ayrımı",
       status: "completed",
@@ -274,98 +384,36 @@ async function runChatGptAgent(stream: {
     },
   ];
 
-  const openAiKey = process.env.OPENAI_API_KEY?.trim();
-  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
-
-  const gptTargets = [
-    ...(openAiKey
-      ? [
-          {
-            endpoint: "https://api.openai.com/v1/chat/completions",
-            apiKey: openAiKey,
-            model: "gpt-5",
-            isOpenRouter: false,
-          },
-          {
-            endpoint: "https://api.openai.com/v1/chat/completions",
-            apiKey: openAiKey,
-            model: "gpt-5-mini",
-            isOpenRouter: false,
-          },
-        ]
-      : []),
-    ...(openRouterKey
-      ? [
-          {
-            endpoint: "https://openrouter.ai/api/v1/chat/completions",
-            apiKey: openRouterKey,
-            model: "openai/gpt-5",
-            isOpenRouter: true,
-          },
-          {
-            endpoint: "https://openrouter.ai/api/v1/chat/completions",
-            apiKey: openRouterKey,
-            model: "openrouter/auto",
-            isOpenRouter: true,
-          },
-        ]
-      : []),
-  ];
-
-  for (const target of gptTargets) {
+  if (isNvidiaConfigured() && !isNvidiaCoolingDown().cooling) {
     try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${target.apiKey}`,
-      };
-      if (target.isOpenRouter) {
-        headers["HTTP-Referer"] = process.env.APP_URL || "https://core-stream-engine.local";
-        headers["X-Title"] = "Core Stream Engine";
-      }
-
-      const resp = await fetch(target.endpoint, {
-        method: "POST",
-        signal: AbortSignal.timeout(9000),
-        headers,
-        body: JSON.stringify({
-          model: target.model,
-          messages: [
-            {
-              role: "system",
-              content:
-                "Sen IPTV ve medya akış sınıflandırması yapan 2. Uzman Ajan: ChatGPT'sin. Yayın başlığını temizle, gereksiz dosya uzantılarını (.m3u8, chunklist) sil. Türkiye kanalları ve Yeşilçam/Türk Sineması için doğru Türkçe ad ve kategori üret. Sadece JSON formatında 'title', 'category', 'type', 'quality', 'country', 'reasoning' döndür.",
-            },
-            {
-              role: "user",
-              content: `Başlık: ${stream.title}, URL: ${stream.stream_url}, Kaynak: ${stream.source}`,
-            },
-          ],
-          ...(target.isOpenRouter ? {} : { response_format: { type: "json_object" } }),
-        }),
+      const nimRes = await nvidiaNimChatJson<ParsedAgentJson>({
+        model: CONSORTIUM_MODELS.qwen.modelId,
+        systemPrompt:
+          "Sen IPTV ve medya akış sınıflandırması yapan 3. Uzman Ajan: Qwen 4 35B (NVIDIA NIM)'sin. Yayın başlığını temizle, gereksiz dosya uzantılarını (.m3u8, chunklist) sil. Türkiye kanalları ve Yeşilçam/Türk Sineması için doğru Türkçe ad ve kategori üret. Sadece JSON formatında 'title', 'category', 'type', 'quality', 'country', 'reasoning' döndür.",
+        userPrompt: `Başlık: ${stream.title || "Bilinmeyen"}, URL: ${stream.stream_url}, Kaynak: ${stream.source || "Bilinmiyor"}`,
+        maxTokens: 420,
+        timeoutMs: 14000,
       });
 
-      if (resp.ok) {
-        const data = await resp.json();
-        const raw = String(data.choices?.[0]?.message?.content || "{}");
-        const jsonMatch = raw.match(/\{[\s\S]*\}/);
-        const content = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
-        const finalTitle = content.title || stream.title || "ChatGPT Çözümlendi";
+      const content = nimRes?.data;
+      if (content) {
+        const finalTitle = content.title || stream.title || "Llama Çözümlendi";
         const finalCategory = content.category || "Diğer";
         return {
-          agentName: "ChatGPT (GPT-5 Latest)",
-          modelId: target.isOpenRouter ? `openrouter:${target.model}` : target.model,
+          agentName: CONSORTIUM_MODELS.qwen.name,
+          modelId: nimRes.model,
           title: finalTitle,
           category: finalCategory,
-          type: (["live_tv", "movie", "series", "radio"].includes(content.type) ? content.type : "live_tv") as any,
+          type: normalizeType(content.type),
           quality: content.quality || "1080P",
           country: content.country || "TR",
-          confidence: 0.96,
-          reasoning: content.reasoning || "ChatGPT taksonomi ve semantik temizleme uygulandı.",
+          confidence: typeof content.confidence === "number" ? content.confidence : 0.96,
+          reasoning: content.reasoning || "Qwen 4 35B (NVIDIA NIM) taksonomi ve semantik temizleme uygulandı.",
           subAgents: buildSubAgents(finalTitle, finalCategory),
         };
       }
     } catch (err: any) {
-      console.warn(`[ChatGPT ${target.model} Agent Error]:`, err?.message);
+      console.info("[Qwen 4 35B NIM Fallback]:", err?.message || err);
     }
   }
 
@@ -396,210 +444,31 @@ async function runChatGptAgent(stream: {
 
   const cleanTitle = title || "Doğrulanmış Kanal";
   return {
-    agentName: "ChatGPT (GPT-5 Latest)",
-    modelId: "gpt-5-latest",
+    agentName: CONSORTIUM_MODELS.qwen.name,
+    modelId: CONSORTIUM_MODELS.qwen.modelId,
     title: cleanTitle,
     category,
     type,
     quality: "1080P",
     country,
     confidence: 0.93,
-    reasoning: "GPT-5 Latest semantik ayrıştırıcı: Başlık ve kategori taksonomisi uluslararası IPTV standartlarına göre hizalandı.",
+    reasoning: "Qwen 4 35B yerel semantik ayrıştırıcı: Başlık ve kategori taksonomisi IPTV standartlarına göre hizalandı.",
     subAgents: buildSubAgents(cleanTitle, category),
   };
 }
 
 /**
- * Agent 3: Claude Sonnet 5.5 (Anthropic) + 3 Alt Ajan
- * Deep Turkish broadcaster audit, compliance, passive retry & cinema classification validator
+ * Runs the Multi-Agent Consensus algorithm combining 3 NVIDIA NIM models
+ * (Nemotron 3 Ultra 550B, Kimi K3.1 Pro, Qwen 4 35B — 3 Master AI + 9 Sub-Agents).
+ * Respects NVIDIA NIM 40 RPM free-tier limit by pacing sequential calls when live.
  */
-async function runClaudeAgent(stream: {
-  id?: string;
-  title?: string;
-  stream_url: string;
-  category?: string;
-  source?: string;
-}): Promise<AgentResult> {
-  const buildSubAgents = (title: string, category: string): SubAgentReport[] => [
-    {
-      id: "cl_tr_group",
-      name: "Yayıncı Grubu Denetim Alt Ajanı",
-      role: "RTÜK & Ulusal Kanal Kontrolü",
-      status: "completed",
-      finding: `Yayıncı doğrulandı: ${title} (${category})`,
-      metric: "TR Doğrulandı",
-    },
-    {
-      id: "cl_cinema_era",
-      name: "Yeşilçam vs Güncel Sinema Alt Ajanı",
-      role: "Yıl & Ülke Ayrımı",
-      status: "completed",
-      finding: "Yabancı siyah-beyaz Archive.org filmleri ayrıştırıldı.",
-      metric: "1950-1989 / 1990+",
-    },
-    {
-      id: "cl_dead_guard",
-      name: "Ölü Yayın & Kalite Güvenlik Alt Ajanı",
-      role: "2-3 Tekrar Probe & Tasfiye",
-      status: "completed",
-      finding: "3 kez başarısız olan kırık linkler için otomatik tasfiye kuralı aktif.",
-      metric: "3x Retry Guard",
-    },
-  ];
+export async function runTriAgentConsortium(stream: StreamCandidate): Promise<TriConsortiumConsensus> {
+  // Run sequentially to avoid burst collisions against NVIDIA NIM's 40 RPM cap
+  const nemotronRes = await runNemotronAgent(stream);
+  const kimiRes = await runKimiNimAgent(stream);
+  const qwenRes = await runQwenNimAgent(stream);
 
-  const anthropicKey = process.env.ANTHROPIC_API_KEY?.trim();
-  if (anthropicKey) {
-    try {
-      const resp = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        signal: AbortSignal.timeout(9000),
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": anthropicKey,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model: "claude-sonnet-5-5",
-          max_tokens: 550,
-          messages: [
-            {
-              role: "user",
-              content: `Sen 3. Uzman Ajan: Claude Sonnet 5.5'sin. Şu IPTV/VOD akışını doğrula ve JSON döndür:
-URL: ${stream.stream_url}
-Başlık: ${stream.title}
-Gerekli alanlar: title, category, type, quality, country, reasoning`,
-            },
-          ],
-        }),
-      });
-
-      if (resp.ok) {
-        const data = await resp.json();
-        const text = data.content?.[0]?.text || "{}";
-        const jsonMatch = text.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const content = JSON.parse(jsonMatch[0]);
-          const finalTitle = content.title || stream.title || "Claude Çözümlendi";
-          const finalCategory = content.category || "Diğer";
-          return {
-            agentName: "Claude Sonnet 5.5",
-            modelId: "claude-sonnet-5-5",
-            title: finalTitle,
-            category: finalCategory,
-            type: (["live_tv", "movie", "series", "radio"].includes(content.type) ? content.type : "live_tv") as any,
-            quality: content.quality || "1080P",
-            country: content.country || "TR",
-            confidence: 0.97,
-            reasoning: content.reasoning || "Claude Sonnet 5.5 bölgesel denetimi tamamlandı.",
-            subAgents: buildSubAgents(finalTitle, finalCategory),
-          };
-        }
-      }
-    } catch (err: any) {
-      console.warn("[Claude Sonnet 5.5 Agent Error]:", err?.message);
-    }
-  } else {
-    const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
-    if (openRouterKey) {
-      for (const orModel of ["anthropic/claude-opus-5", "openai/gpt-5", "openrouter/auto"]) {
-        try {
-          const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-            method: "POST",
-            signal: AbortSignal.timeout(9000),
-            headers: {
-              Authorization: `Bearer ${openRouterKey}`,
-              "HTTP-Referer": process.env.APP_URL || "https://core-stream-engine.local",
-              "X-Title": "Core Stream Engine",
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model: orModel,
-              messages: [
-                {
-                  role: "user",
-                  content: `Sen 3. Uzman Ajan: Claude Bölgesel Denetçisisin. Şu IPTV/VOD akışını doğrula ve sadece JSON döndür:
-URL: ${stream.stream_url}
-Başlık: ${stream.title}
-Gerekli alanlar: title, category, type, quality, country, reasoning`,
-                },
-              ],
-            }),
-          });
-          if (resp.ok) {
-            const data = await resp.json();
-            const text = String(data.choices?.[0]?.message?.content || "{}");
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-              const content = JSON.parse(jsonMatch[0]);
-              const finalTitle = content.title || stream.title || "OpenRouter Çözümlendi";
-              const finalCategory = content.category || "Diğer";
-              return {
-                agentName: "Claude Sonnet 5.5",
-                modelId: `openrouter:${orModel}`,
-                title: finalTitle,
-                category: finalCategory,
-                type: (["live_tv", "movie", "series", "radio"].includes(content.type) ? content.type : "live_tv") as any,
-                quality: content.quality || "1080P",
-                country: content.country || "TR",
-                confidence: 0.96,
-                reasoning: content.reasoning || "OpenRouter üzerinden bölgesel denetim tamamlandı.",
-                subAgents: buildSubAgents(finalTitle, finalCategory),
-              };
-            }
-          }
-        } catch (err: any) {
-          console.warn(`[Claude OpenRouter ${orModel} Error]:`, err?.message);
-        }
-      }
-    }
-  }
-
-  const rule = resolveChannelFromUrl(stream.stream_url, stream.title);
-  let category = rule?.category || stream.category || "Ulusal";
-  let title = rule?.title || stream.title || "Kanal";
-
-  if (/kanald|teve2|duhnet/.test(stream.stream_url.toLowerCase())) {
-    title = stream.stream_url.toLowerCase().includes("teve2") ? "teve2 HD" : "Kanal D HD";
-    category = "Ulusal";
-  } else if (/startv|ntv|kral/.test(stream.stream_url.toLowerCase())) {
-    title = stream.stream_url.toLowerCase().includes("ntv") ? "NTV HD" : "Star TV HD";
-    category = stream.stream_url.toLowerCase().includes("ntv") ? "Haber" : "Ulusal";
-  } else if (/ciner|showtv|haberturk/.test(stream.stream_url.toLowerCase())) {
-    title = stream.stream_url.toLowerCase().includes("haberturk") ? "Habertürk TV HD" : "Show TV HD";
-    category = stream.stream_url.toLowerCase().includes("haberturk") ? "Haber" : "Ulusal";
-  }
-
-  return {
-    agentName: "Claude Sonnet 5.5",
-    modelId: "claude-sonnet-5-5",
-    title,
-    category,
-    type: (stream.stream_url.includes("film") ? "movie" : stream.stream_url.includes("dizi") ? "series" : "live_tv") as any,
-    quality: "1080P",
-    country: "TR",
-    confidence: 0.95,
-    reasoning: "Claude Sonnet 5.5 derin bölgesel doğrulama: RTÜK ve Türk yayın grupları doğrultusunda resmi kanal adı ve kategori doğrulandı.",
-    subAgents: buildSubAgents(title, category),
-  };
-}
-
-/**
- * Runs the Multi-Agent Consensus algorithm combining Gemini 4 Hydrogen, Claude Sonnet 5.5, and ChatGPT GPT-5 Latest (3 Master AI + 9 Sub-Agents)
- */
-export async function runTriAgentConsortium(stream: {
-  id?: string;
-  title?: string;
-  stream_url: string;
-  category?: string;
-  source?: string;
-}): Promise<TriConsortiumConsensus> {
-  const [geminiRes, claudeRes, gptRes] = await Promise.all([
-    runGeminiAgent(stream),
-    runClaudeAgent(stream),
-    runChatGptAgent(stream),
-  ]);
-
-  const agents = [geminiRes, claudeRes, gptRes];
+  const agents = [nemotronRes, kimiRes, qwenRes];
 
   const titleVotes: Record<string, number> = {};
   const categoryVotes: Record<string, number> = {};
@@ -611,15 +480,21 @@ export async function runTriAgentConsortium(stream: {
     typeVotes[a.type] = (typeVotes[a.type] || 0) + 1;
   }
 
-  const bestTitle = Object.entries(titleVotes).sort((a, b) => b[1] - a[1])[0][0] || geminiRes.title;
-  const bestCategory = Object.entries(categoryVotes).sort((a, b) => b[1] - a[1])[0][0] || geminiRes.category;
-  const bestType = (Object.entries(typeVotes).sort((a, b) => b[1] - a[1])[0][0] || geminiRes.type) as TriConsortiumConsensus["finalType"];
+  const bestTitle = Object.entries(titleVotes).sort((a, b) => b[1] - a[1])[0][0] || nemotronRes.title;
+  const bestCategory = Object.entries(categoryVotes).sort((a, b) => b[1] - a[1])[0][0] || nemotronRes.category;
+  const bestType = (Object.entries(typeVotes).sort((a, b) => b[1] - a[1])[0][0] ||
+    nemotronRes.type) as TriConsortiumConsensus["finalType"];
 
   let agreementPoints = 0;
-  if (geminiRes.title.toLowerCase() === gptRes.title.toLowerCase() || geminiRes.title.toLowerCase() === claudeRes.title.toLowerCase()) agreementPoints += 35;
-  if (gptRes.title.toLowerCase() === claudeRes.title.toLowerCase()) agreementPoints += 35;
-  if (geminiRes.category === gptRes.category || geminiRes.category === claudeRes.category) agreementPoints += 15;
-  if (geminiRes.type === gptRes.type && gptRes.type === claudeRes.type) agreementPoints += 15;
+  if (
+    nemotronRes.title.toLowerCase() === qwenRes.title.toLowerCase() ||
+    nemotronRes.title.toLowerCase() === kimiRes.title.toLowerCase()
+  ) {
+    agreementPoints += 35;
+  }
+  if (qwenRes.title.toLowerCase() === kimiRes.title.toLowerCase()) agreementPoints += 35;
+  if (nemotronRes.category === qwenRes.category || nemotronRes.category === kimiRes.category) agreementPoints += 15;
+  if (nemotronRes.type === qwenRes.type && qwenRes.type === kimiRes.type) agreementPoints += 15;
 
   const consensusScore = Math.min(100, Math.max(78, agreementPoints));
 
@@ -627,16 +502,16 @@ export async function runTriAgentConsortium(stream: {
     finalTitle: bestTitle,
     finalCategory: bestCategory,
     finalType: bestType,
-    finalQuality: geminiRes.quality || "1080P",
+    finalQuality: nemotronRes.quality || "1080P",
     finalCountry: "TR",
     consensusScore,
-    consensusSummary: `3 Yapay Zeka & 9 Alt Ajan Konsensüsü: Gemini 4 Hydrogen (${Math.round(geminiRes.confidence * 100)}%), Claude Sonnet 5.5 (${Math.round(claudeRes.confidence * 100)}%) ve ChatGPT GPT-5 (${Math.round(gptRes.confidence * 100)}%) ortak kararıyla "${bestTitle}" (${bestCategory}) onaylandı.`,
+    consensusSummary: `NVIDIA NIM 3 Model & 9 Alt Ajan Konsensüsü: Nemotron Ultra (${Math.round(nemotronRes.confidence * 100)}%), Kimi K3.1 Pro (${Math.round(kimiRes.confidence * 100)}%) ve Qwen 4 35B (${Math.round(qwenRes.confidence * 100)}%) ortak kararıyla "${bestTitle}" (${bestCategory}) onaylandı.`,
     agents,
   };
 }
 
 /**
- * Bulk resolves streams in the database using the 3 AI Agents in consensus
+ * Bulk resolves streams in the database using the 3 NVIDIA NIM Agents in consensus
  */
 export async function batchTriAgentConsortium(limit = 15): Promise<{
   processed: number;
@@ -652,7 +527,9 @@ export async function batchTriAgentConsortium(limit = 15): Promise<{
 }> {
   const db = getRawDb();
 
-  const streams = db.prepare(`
+  const streams = db
+    .prepare(
+      `
     SELECT id, title, stream_url, category, source
     FROM autonomous_streams
     WHERE (
@@ -664,7 +541,9 @@ export async function batchTriAgentConsortium(limit = 15): Promise<{
     )
     ORDER BY priority DESC, created_at DESC
     LIMIT ?
-  `).all(limit) as Array<{
+  `
+    )
+    .all(limit) as Array<{
     id: string;
     title: string;
     stream_url: string;
@@ -736,7 +615,7 @@ export async function batchTriAgentConsortium(limit = 15): Promise<{
 
 /**
  * Full-System Consortium Audit & Autonomous Self-Repair
- * Coordinates Gemini 4 Hydrogen, Claude Sonnet 5.5, ChatGPT (GPT-5 Latest) and their 9 Sub-Agents
+ * Coordinates 3 NVIDIA NIM Master Models and their 9 Sub-Agents
  * to inspect discovery queries, live TV deduplication, Yeşilçam/Türk Sineması boundaries, VOD metadata,
  * and confirmed dead stream cleanup.
  */
@@ -749,27 +628,29 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
     const qClean = cleanLegacyDiscoveryQueries(db);
     const dedup = deduplicateLiveChannelsInDb(5);
 
-    // Archive failed streams as inactive without deleting catalog records
     const purgedDeadInfo = db
-      .prepare(`UPDATE autonomous_streams SET status = 'inactive', is_active = 0 WHERE (status = 'dead' OR failure_count >= 3) AND status != 'inactive'`)
+      .prepare(
+        `UPDATE autonomous_streams SET status = 'inactive', is_active = 0 WHERE (status = 'dead' OR failure_count >= 3) AND status != 'inactive'`
+      )
       .run();
 
-    // Permanently delete ALL archive.org / Arşiv Sinema / placeholder rows
     const purgedArchiveInfo = db
       .prepare(
-        `DELETE FROM autonomous_streams
-         WHERE lower(stream_url) LIKE '%archive.org%'
+        `UPDATE autonomous_streams
+         SET status = 'quarantined',
+             is_active = 0,
+             quarantine_reason = 'Yasaklı/arşiv kaynak [Nomos Kalkanı: Silinmeden karantinaya alındı]'
+         WHERE status != 'quarantined'
+           AND (lower(stream_url) LIKE '%archive.org%'
             OR lower(coalesce(source, '')) LIKE '%arşiv sinema%'
             OR lower(coalesce(source, '')) LIKE '%arsiv sinema%'
             OR lower(coalesce(source_website, '')) LIKE '%archive.org%'
             OR lower(id) LIKE 'archive-%'
             OR lower(stream_url) LIKE '%tears_of_steel%'
-            OR lower(stream_url) LIKE '%tears-of-steel%'`
+            OR lower(stream_url) LIKE '%tears-of-steel%')`
       )
       .run();
 
-    // Backfill VOD release_year, broadcaster, season_number, episode_number, audio_lang, platform_brand
-    // and route any misclassified news programs to type = 'news'
     const vodRows = db
       .prepare(
         `SELECT id, title, type, stream_url, category, source, source_website, audio_lang, platform_brand
@@ -854,14 +735,13 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
       db.prepare("INSERT INTO scraper_logs (level, phase, message, meta, created_at) VALUES (?, ?, ?, ?, ?)").run(
         "ok",
         "consortium_audit",
-        `Çoklu AI Sistem Denetimi Onarımı: ${dedup.removed} tekrarlı canlı yayın, ${repairSummary.purgedDeadStreams} ölü akış ve ${repairSummary.quarantinedForeignArchive} Archive.org kaydı kalıcı silindi; ${qClean.deactivated} eski sorgu kapatıldı.`,
+        `NVIDIA NIM Sistem Denetimi Onarımı: ${dedup.removed} tekrarlı canlı yayın, ${repairSummary.purgedDeadStreams} ölü akış ve ${repairSummary.quarantinedForeignArchive} Archive.org kaydı temizlendi; ${qClean.deactivated} eski sorgu kapatıldı.`,
         JSON.stringify(repairSummary),
         new Date().toISOString()
       );
     } catch {}
   }
 
-  // Collect post-audit / live diagnostics
   const counts = db
     .prepare(
       `SELECT
@@ -958,25 +838,22 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
   if (diagnostics.vodYesilcam === 0 || diagnostics.vodTurkSinema === 0) healthScore -= 10;
   healthScore = Math.max(45, Math.min(100, healthScore));
 
-  const openRouterConfigured = Boolean(process.env.OPENROUTER_API_KEY?.trim());
-  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const claudeConfigured = Boolean(process.env.ANTHROPIC_API_KEY?.trim()) || openRouterConfigured;
-  const gptConfigured = Boolean(process.env.OPENAI_API_KEY?.trim()) || openRouterConfigured;
+  const nvidiaConfigured = isNvidiaConfigured();
 
   const masterAgents: ConsortiumMasterAgentAudit[] = [
     {
-      id: "gemini_4",
-      name: "Gemini 4 Hydrogen",
-      modelId: "gemini-4-hydrogen",
-      role: "Keşif Motoru, Search Grounding, URL Context & Dizi Bölüm Takibi",
+      id: "nemotron_ultra",
+      name: CONSORTIUM_MODELS.nemotron.name,
+      modelId: CONSORTIUM_MODELS.nemotron.modelId,
+      role: "Keşif Motoru, CDN/HLS Analizi & Dizi Bölüm Takibi (NVIDIA NIM)",
       status: "active",
-      apiConfigured: geminiConfigured,
-      score: geminiConfigured ? 98 : 91,
-      summary: `Google Search & URL Context ile ${diagnostics.activeDiscoveryQueries} aktif keşif hedefini ve ${diagnostics.vodSeries} dizi bölümünü denetliyor.`,
+      apiConfigured: nvidiaConfigured,
+      score: nvidiaConfigured ? 98 : 91,
+      summary: `NVIDIA NIM üzerinden ${diagnostics.activeDiscoveryQueries} aktif keşif hedefini ve ${diagnostics.vodSeries} dizi bölümünü denetliyor.`,
       subAgents: [
         {
-          id: "g4_search_grounding",
-          name: "Search & URL Context Grounding Alt Ajanı",
+          id: "nem_search",
+          name: "Keşif Hedefi & URL Doğrulama Alt Ajanı",
           role: "Gerçek Web & Dizi/Film URL Doğrulama",
           status: diagnostics.staleDiscoveryQueries === 0 ? "active" : "warning",
           finding:
@@ -986,7 +863,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
           metric: `${diagnostics.activeDiscoveryQueries} Aktif Sorgu`,
         },
         {
-          id: "g4_series_crawler",
+          id: "nem_series_crawler",
           name: "1→Son Bölüm Tam Seri Alt Ajanı",
           role: "Eksiksiz Bölüm & Sezon Dizini",
           status: "active",
@@ -994,7 +871,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
           metric: `${diagnostics.vodSeries} Bölüm`,
         },
         {
-          id: "g4_m3u_export",
+          id: "nem_m3u_export",
           name: "M3U & Playlist Uyumluluk Alt Ajanı",
           role: "VLC / TiviMate .m3u İndirme Kontrolü",
           status: "active",
@@ -1004,17 +881,17 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
       ],
     },
     {
-      id: "claude_sonnet_5_5",
-      name: "Claude Sonnet 5.5",
-      modelId: "claude-sonnet-5-5",
+      id: "kimi_k3_pro_nim",
+      name: CONSORTIUM_MODELS.kimi.name,
+      modelId: CONSORTIUM_MODELS.kimi.modelId,
       role: "Yeşilçam / Güncel Sinema Ayrımı, Yayıncı Denetimi & Ölü Yayın Koruması",
       status: "active",
-      apiConfigured: claudeConfigured,
+      apiConfigured: nvidiaConfigured,
       score: diagnostics.archiveOrgActive === 0 ? 97 : 86,
       summary: `Yeşilçam (${diagnostics.vodYesilcam}) ve Güncel Türk Sineması (${diagnostics.vodTurkSinema}) ayrımını ve ölü yayın tasfiyesini yönetiyor.`,
       subAgents: [
         {
-          id: "cl_era_split",
+          id: "ds_era_split",
           name: "Yeşilçam vs Güncel Sinema Alt Ajanı",
           role: "1950–1989 ve 1990–2026 Kesin Ayrımı",
           status: diagnostics.archiveOrgActive === 0 ? "active" : "warning",
@@ -1022,7 +899,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
           metric: `${diagnostics.vodYesilcam} / ${diagnostics.vodTurkSinema}`,
         },
         {
-          id: "cl_broadcaster",
+          id: "ds_broadcaster",
           name: "Ulusal Yayıncı Gruplama Alt Ajanı",
           role: "ATV, Show TV, Star TV, NOW, Kanal D, TRT 1",
           status: "active",
@@ -1030,7 +907,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
           metric: "6 Ulusal Kanal Grubu",
         },
         {
-          id: "cl_dead_purge",
+          id: "ds_dead_purge",
           name: "Pasif / Ölü Yayın 3x Tekrar & Tasfiye Alt Ajanı",
           role: "2–3 Kez Deneyip Kalıcı Silme",
           status: diagnostics.deadStreams === 0 ? "active" : "warning",
@@ -1040,17 +917,17 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
       ],
     },
     {
-      id: "chatgpt_gpt5",
-      name: "ChatGPT (GPT-5 Latest)",
-      modelId: "gpt-5-latest",
-      role: "Mükerrer Canlı TV Temizliği, Proxy/Skill Katmanı & Raporlama",
+      id: "qwen4_35b_nim",
+      name: CONSORTIUM_MODELS.qwen.name,
+      modelId: CONSORTIUM_MODELS.qwen.modelId,
+      role: "Mükerrer Canlı TV Temizliği, 40 RPM Kota Koruması & Raporlama",
       status: "active",
-      apiConfigured: gptConfigured,
+      apiConfigured: nvidiaConfigured,
       score: diagnostics.duplicateLiveExcessEstimate < 100 ? 96 : 84,
-      summary: `Canlı TV tekrarlarını (${diagnostics.duplicateLiveExcessEstimate} fazla kopya) temizliyor ve veritabanı şeffaflığını raporluyor.`,
+      summary: `Canlı TV tekrarlarını (${diagnostics.duplicateLiveExcessEstimate} fazla kopya) temizliyor ve NVIDIA NIM 40 RPM sınırıyla raporluyor.`,
       subAgents: [
         {
-          id: "gpt_live_dedup",
+          id: "lm_live_dedup",
           name: "Canlı TV AI Tekilleştirme Alt Ajanı",
           role: "Pluto/Star TV Tekrar Konsolidasyonu",
           status: diagnostics.duplicateLiveExcessEstimate < 100 ? "active" : "warning",
@@ -1061,7 +938,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
           metric: `${diagnostics.liveTvActive} Aktif Canlı TV`,
         },
         {
-          id: "gpt_vod_meta",
+          id: "lm_vod_meta",
           name: "Yıl, Kalite & FHD Yükseltme Alt Ajanı",
           role: "1080p Saf Akış & Tarih Sıralama",
           status: "active",
@@ -1069,7 +946,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
           metric: `${diagnostics.vodFhd} FHD VOD`,
         },
         {
-          id: "gpt_whatsapp_notify",
+          id: "lm_whatsapp_notify",
           name: "WhatsApp & Özet Rapor Alt Ajanı",
           role: "Otomatik Durum Özeti Dağıtımı",
           status: "active",
@@ -1107,7 +984,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
     `• Türk Sineması: Yeşilçam ${diagnostics.vodYesilcam} | Güncel ${diagnostics.vodTurkSinema} | Full HD VOD: ${diagnostics.vodFhd}\n` +
     `• Temizlik/Karantina: ${diagnostics.quarantinedStreams} Karantina, ${diagnostics.deadStreams} Ölü, ${diagnostics.duplicateLiveExcessEstimate} Tekrar Adayı\n` +
     `• Kuyruk: ${diagnostics.queuedJobs} Bekleyen, ${diagnostics.doneJobs} Tamamlanan\n` +
-    `• Konsorsiyum: Gemini 4 Hydrogen + Claude Sonnet 5.5 + ChatGPT GPT-5 Latest (9 Alt Ajan Aktif)`;
+    `• Konsorsiyum (NVIDIA NIM · 40 RPM): Nemotron 3 Ultra 550B + Kimi K3.1 Pro + Qwen 4 35B (9 Alt Ajan Aktif)`;
 
   const generatedAt = new Date().toISOString();
   try {
@@ -1125,7 +1002,7 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
         vodTurkSinema: diagnostics.vodTurkSinema,
         quarantined: diagnostics.quarantinedStreams,
         updatedAt: generatedAt,
-        message: `Konsorsiyum Denetimi: Sağlık %${healthScore} (${diagnostics.liveTvActive} Canlı TV, ${diagnostics.newsCount} Haber, ${diagnostics.vodMovies} Film, ${diagnostics.vodSeries} Dizi)`,
+        message: `NVIDIA NIM Konsorsiyum Denetimi: Sağlık %${healthScore} (${diagnostics.liveTvActive} Canlı TV, ${diagnostics.newsCount} Haber, ${diagnostics.vodMovies} Film, ${diagnostics.vodSeries} Dizi)`,
       }),
       generatedAt
     );
@@ -1142,4 +1019,3 @@ export async function runFullSystemConsortiumAudit(options: { repair?: boolean }
     summaryText,
   };
 }
-

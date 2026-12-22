@@ -1,8 +1,8 @@
 ---
 roleId: catalog_audit
 title: Toplam Katalog Denetimi Ajanı
-primaryModel: OpenRouter (anthropic/claude-opus-5)
-fallbackModels: claude-sonnet-5-5, gemini-4-hydrogen, gpt-5, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (moonshotai/kimi-k3.1-pro)
+fallbackModels: nvidia/nemotron-3-ultra-550b-a55b, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı

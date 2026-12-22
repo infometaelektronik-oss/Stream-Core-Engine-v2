@@ -205,7 +205,8 @@ export function AiProcessesTab({
       ph === "pending_verify" ||
       ph === "forum_crawler" ||
       ph === "tvbro_agent" ||
-      msg.includes("gemini") ||
+      msg.includes("nvidia") ||
+      msg.includes("nim") ||
       msg.includes("konsorsiyum") ||
       msg.includes("ai ")
     );
@@ -228,7 +229,7 @@ export function AiProcessesTab({
     setResolvingGemini(true);
     try {
       const res = await api.aiResolveUnknowns(25);
-      showToast(`Gemini 4 Hydrogen: ${res.resolvedCount ?? res.count ?? 0} belirsiz kanal analiz edildi.`, "ok");
+      showToast(`NVIDIA NIM: ${res.resolvedCount ?? res.count ?? 0} belirsiz kanal analiz edildi.`, "ok");
       onRefresh();
     } catch (err: any) {
       showToast(err.message || "AI çözümleme tamamlanamadı", "err");
@@ -239,18 +240,18 @@ export function AiProcessesTab({
 
   const consortiumAgents = [
     {
-      name: "Gemini 4 Hydrogen",
-      model: "gemini-4-hydrogen",
+      name: "Nemotron 3 Ultra 550B",
+      model: "nvidia/nemotron-3-ultra-550b-a55b",
       badgeClass: "border-blue-400/30 bg-blue-500/10 text-blue-300",
       subAgents: [
-        "Search & URL Context Grounding Alt Ajanı",
+        "Keşif Hedefi & URL Doğrulama Alt Ajanı",
         "1→Son Bölüm Tam Seri Takip Alt Ajanı",
         "M3U & Playlist Uyumluluk Alt Ajanı",
       ],
     },
     {
-      name: "Claude Sonnet 5.5",
-      model: "claude-sonnet-5-5",
+      name: "Kimi K3.1 Pro (NIM)",
+      model: "moonshotai/kimi-k3.1-pro",
       badgeClass: "border-violet-400/30 bg-violet-500/10 text-violet-300",
       subAgents: [
         "Yeşilçam (1950–1989) vs Güncel (1990+) Alt Ajanı",
@@ -259,8 +260,8 @@ export function AiProcessesTab({
       ],
     },
     {
-      name: "ChatGPT (GPT-5 Latest)",
-      model: "gpt-5-latest",
+      name: "Qwen 4 35B (NIM)",
+      model: "qwen/qwen4-35b-a3b",
       badgeClass: "border-emerald-400/30 bg-emerald-500/10 text-emerald-300",
       subAgents: [
         "Canlı TV AI Tekilleştirme (Maks 3 Ayna) Alt Ajanı",
@@ -284,27 +285,27 @@ export function AiProcessesTab({
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-white">Yapay Zeka Süreçleri ve Otonom Bakım Ajanı</h2>
                 <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-400/30">
-                  {aiStatus?.model || "gemini-4-hydrogen"} · 3 AI + 9 Alt Ajan
+                  {aiStatus?.model || "NVIDIA NIM"} · 40/dk Limit
                 </span>
                 {aiStatus?.configured ? (
                   aiStatus?.quotaStatus?.generalCoolingDown || aiStatus?.quotaStatus?.groundingCoolingDown ? (
                     <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">
-                      ● Kota Soğutma ({Math.ceil(Math.max(aiStatus.quotaStatus.generalRemainingSec, aiStatus.quotaStatus.groundingRemainingSec) / 60)} dk · Yerel Motor Aktif)
+                      ● Hız Sınırı Soğutma ({Math.ceil(Math.max(aiStatus.quotaStatus.generalRemainingSec, aiStatus.quotaStatus.groundingRemainingSec) / 60)} dk · Yerel Motor Aktif)
                     </span>
                   ) : (
                     <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
-                      ● Çevrimiçi (Search &amp; URL Grounding)
+                      ● NVIDIA NIM Çevrimiçi (40 İstek/dk)
                     </span>
                   )
                 ) : (
                   <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">
-                    ● Hibrit Kural + Grounding Hazır
+                    ● NVIDIA_API_KEY Bekleniyor (Yerel Yedek Aktif)
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-300 mt-1.5 leading-relaxed max-w-3xl">
                 {aiStatus?.message ||
-                  "Gemini 4 Hydrogen (Search Grounding + URL Context), Claude Sonnet 5.5 ve ChatGPT (GPT-5 Latest) toplam 9 alt ajan ile tüm sistemi denetler, tekilleştirir, ölü yayınları ayıklar ve raporlar."}
+                  "Tüm yapay zeka rolleri yalnızca NVIDIA NIM modelleriyle (Nemotron 3 Ultra 550B, Kimi K3.1 Pro, Qwen 4 35B ve tüm aktif NIM modelleri) çalışır; 40 istek/dakika sınırı otomatik korunur."}
               </p>
             </div>
           </div>
@@ -348,7 +349,7 @@ export function AiProcessesTab({
           <p className="text-xs text-slate-300 max-w-3xl">
             {drainingProgress
               ? drainingProgress
-              : "Tüm aktif AI sağlayıcıları (Gemini, ChatGPT, OpenRouter, DeepSeek) aynı anda paralel çalışarak erteleme (deferral) yapmadan bekleyen yayınları tek hamlede doğrular ve kuyruğu sıfırlar."}
+              : "Tüm aktif NVIDIA NIM modelleri 40 istek/dakika limitine uyarak bekleyen yayınları doğrular; hız sınırı dolarsa yerel kural motoru kuyruğu kesintisiz eritir."}
           </p>
         </div>
 
@@ -376,16 +377,16 @@ export function AiProcessesTab({
         </div>
       </section>
 
-      {/* 6-Role Multi-AI Assignment Matrix (Gemini, Claude, ChatGPT GPT-5, OpenRouter, DeepSeek, Grok + Local Fallback) */}
+      {/* 12-Role NVIDIA NIM Assignment Matrix */}
       <section className="glass-panel rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <BrainCircuit className="w-4 h-4 text-indigo-400" />
-              <span>12 Görevli Çoklu Yapay Zeka Atama Matrisi</span>
+              <span>12 Görevli NVIDIA NIM Model Atama Matrisi</span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              OpenRouter, Gemini, ChatGPT ve DeepSeek içindeki tüm modeller 12 ayrı göreve bölünmüştür: katalog denetimi, aktif koruma, kuyruk triyajı, bekleyen onayı, forum süzgeci, TV-Bro tarayıcı, film-dizi sınıflandırma, keşif planlama, ölü yayın teşhisi, EPG eşleme, M3U paket cerrahisi ve kalite kalkanı.
+              Sistemde yalnızca NVIDIA NIM aktiftir (40 istek/dk korumalı). Katalog denetimi, aktif koruma, kuyruk triyajı, bekleyen onayı, forum süzgeci, TV-Bro tarayıcı, film-dizi sınıflandırma, keşif planlama, ölü yayın teşhisi, EPG eşleme, M3U paket cerrahisi ve kalite kalkanı için dilediğiniz NVIDIA NIM modelini atayabilirsiniz.
             </p>
           </div>
           <button
@@ -417,7 +418,7 @@ export function AiProcessesTab({
                 {p.coolingDown
                   ? `Soğutma (${Math.ceil(p.cooldownRemainingSec / 60)}dk)`
                   : p.configured
-                  ? "Aktif"
+                  ? `Aktif${typeof (p as any).remainingThisMin === "number" ? ` · Kalan ${(p as any).remainingThisMin}/${(p as any).rateLimitPerMin || 40}/dk` : ""}`
                   : `${p.envVarName} bekleniyor`}
               </span>
             ))}
@@ -546,7 +547,7 @@ export function AiProcessesTab({
                 <div>
                   <h3 className="text-sm font-bold text-white">1. Otonom Keşif Sorgusu Üretimi</h3>
                   <span className="text-[11px] font-mono text-blue-300/90 tabular-nums">
-                    Havuzda {aiQueries.length} adet Gemini AI sorgusu
+                    Havuzda {aiQueries.length} adet NVIDIA NIM sorgusu
                   </span>
                 </div>
               </div>
@@ -605,7 +606,7 @@ export function AiProcessesTab({
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-white">2. Bilinmeyen Kanal &amp; Başlık Çözümleme</h3>
-                  <span className="text-[11px] font-mono text-violet-300/90">Regex + CDN + Gemini AI</span>
+                  <span className="text-[11px] font-mono text-violet-300/90">Regex + CDN + NVIDIA NIM</span>
                 </div>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-400/25">
@@ -613,7 +614,7 @@ export function AiProcessesTab({
               </span>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed mb-4">
-              Başlığı belirsiz, sayısal veya ham URL olarak yakalanan akışları önce hızlı CDN örüntü eşleştiricisiyle, ardından Gemini 4 Hydrogen ile anlamlı kanal/film adına ve kategorisine dönüştürür.
+              Başlığı belirsiz, sayısal veya ham URL olarak yakalanan akışları önce hızlı CDN örüntü eşleştiricisiyle, ardından NVIDIA NIM ile anlamlı kanal/film adına ve kategorisine dönüştürür.
             </p>
           </div>
 
@@ -634,7 +635,7 @@ export function AiProcessesTab({
               className="flex-1 px-3 py-2 rounded-xl bg-violet-600/90 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 whitespace-nowrap"
             >
               {resolvingGemini ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BrainCircuit className="w-3.5 h-3.5" />}
-              <span>Gemini ile Çöz (25)</span>
+              <span>NVIDIA NIM ile Çöz (25)</span>
             </button>
           </div>
         </section>
@@ -701,7 +702,7 @@ export function AiProcessesTab({
               </span>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed mb-4">
-              Şüpheli, başlığı bozuk veya kalitesi belirsiz yayınlarda Gemini 4 Hydrogen, Claude ve ChatGPT analiz katmanlarını çapraz doğrulayarak ortak karar skoru üretir ve sonucu veritabanına işler.
+              Şüpheli, başlığı bozuk veya kalitesi belirsiz yayınlarda NVIDIA NIM üzerindeki Nemotron 3 Ultra 550B, Kimi K3.1 Pro ve Qwen 4 35B modellerini çapraz doğrulayarak ortak karar skoru üretir ve sonucu veritabanına işler.
             </p>
           </div>
 
@@ -761,7 +762,7 @@ export function AiProcessesTab({
             <div className="py-8 text-center text-slate-400 space-y-2">
               <p className="text-xs">Son sistem günlüklerinde henüz doğrudan AI olayı kaydedilmemiş.</p>
               <p className="text-[11px] text-slate-500">
-                Yukarıdaki &quot;AI Sorgu Üret&quot; veya &quot;Gemini ile Çöz&quot; butonlarından birini çalıştırdığınızda canlı AI adımları burada listelenir.
+                Yukarıdaki &quot;AI Sorgu Üret&quot; veya &quot;NVIDIA NIM ile Çöz&quot; butonlarından birini çalıştırdığınızda canlı AI adımları burada listelenir.
               </p>
             </div>
           )}

@@ -1,8 +1,8 @@
 ---
 roleId: playlist_surgeon
 title: Toplu M3U & Xtream Paket Cerrahı Ajanı
-primaryModel: OpenRouter (meta-llama/llama-4-scout)
-fallbackModels: meta-llama/llama-4-maverick, deepseek-chat, gpt-5, tr-media-heuristic-v4
+primaryModel: NVIDIA NIM (minimaxai/minimax-m3.1-flash)
+fallbackModels: z-ai/glm-5.3-flash, tr-media-heuristic-v4
 ---
 
 # Görev Tanımı
