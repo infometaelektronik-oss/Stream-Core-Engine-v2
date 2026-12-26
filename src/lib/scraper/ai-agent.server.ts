@@ -271,7 +271,7 @@ export async function runAiMaintenanceAgent(): Promise<AiAgentSummary> {
           audit?: Array<{ id: string; mismatch: boolean; reason: string }>;
         }>(
           "active_guard",
-          "Sen Aktif Yayınlar Koruma Ajanısın. Verilen akış kayıtlarında yalnızca açıkça tutarsız/saçma eşleşmeleri (örneğin başlık 'TRT 1' iken URL bambaşka oyun/müzik/archive.org olması veya fragman/kısa video olması) işaretle. Emin değilsen mismatch=false döndür.",
+          "Sen Aktif Yayınlar Koruma Ajanısın. ZORUNLU TALİMAT: Çalışan linkler ve özellikle 1080p/FHD/4K izlenebilir film ve diziler ASLA karantinaya alınamaz. Verilen akış kayıtlarında yalnızca açıkça sahte/engellenmiş (archive.org, fragman, trailer, teaser, shorts) eşleşmeleri işaretle. Emin değilsen veya çalışan bir film/dizi/kanal ise daima mismatch=false döndür.",
           `Kayıtlar:
 ${recentActive.map((r) => `- id=${r.id} | type=${r.type} | cat=${r.category || ""} | title="${r.title}" | url=${r.stream_url}`).join("\n")}
 JSON: {"audit": [{"id": string, "mismatch": boolean, "reason": string}]}`,
@@ -291,11 +291,20 @@ JSON: {"audit": [{"id": string, "mismatch": boolean, "reason": string}]}`,
         );
 
         const auditList = Array.isArray(guardResult.data?.audit) ? guardResult.data.audit : [];
-        const validIdSet = new Set(recentActive.map((r) => r.id));
+        const activeById = new Map(recentActive.map((r) => [r.id, r]));
 
         for (const item of auditList) {
           if (remainingQuarantineBudget <= 0) break;
-          if (!item?.mismatch || typeof item.id !== "string" || !validIdSet.has(item.id)) continue;
+          if (!item?.mismatch || typeof item.id !== "string") continue;
+          const row = activeById.get(item.id);
+          if (!row) continue;
+          // Hard shield: never let active_guard quarantine a valid movie/series unless blocked or explicit trailer/shorts
+          const clearlyJunk =
+            isBlockedMediaDomainOrUrl(row.stream_url, null, row.category, row.id) ||
+            /\b(fragman|trailer|teaser|sample|promo|shorts|tntkisa)\b/i.test(`${row.title} ${row.stream_url}`);
+          if ((row.type === "movie" || row.type === "series") && !clearlyJunk) {
+            continue;
+          }
           const reason = String(item.reason || "AI tutarsızlık tespiti").slice(0, 180);
           quarantineStream(item.id, `[AI Ajan:${guardResult.model}] ${reason}`);
           summary.mismatchesQuarantined++;

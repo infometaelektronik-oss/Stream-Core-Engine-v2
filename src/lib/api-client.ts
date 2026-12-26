@@ -49,6 +49,10 @@ export interface OverviewResponse {
   };
   engine: {
     queuedJobs: number;
+    runningJobs?: number;
+    doneJobs?: number;
+    skippedJobs?: number;
+    deadJobs?: number;
     activeProxies: number;
     activeSkillsCount?: number;
     scrapingSkills?: ScrapingSkillItem[];
@@ -121,6 +125,7 @@ export interface StreamItem {
   title: string;
   type: string;
   category: string | null;
+  genres?: string | null;
   stream_url: string;
   poster_image_url: string | null;
   resolution: string | null;
@@ -144,9 +149,14 @@ export interface StreamItem {
   season_number?: number | null;
   episode_number?: number | null;
   last_checked_at: string | null;
+  updated_at?: string | null;
   quarantine_reason?: string | null;
+  quarantined_at?: string | null;
+  has_active_copy?: boolean;
   failover_group: string | null;
   custom_headers?: Record<string, string>;
+  backup_count?: number;
+  backups?: StreamItem[];
 }
 
 export interface ResourcesResponse {
@@ -235,6 +245,7 @@ export const api = {
     onlyNews?: boolean;
     onlyVod?: boolean;
     onlyQuarantined?: boolean;
+    groupBackups?: boolean;
     limit?: number;
     offset?: number;
     forceRefresh?: boolean;
@@ -251,6 +262,7 @@ export const api = {
     if (params.onlyNews) sp.set("onlyNews", "1");
     if (params.onlyVod) sp.set("onlyVod", "1");
     if (params.onlyQuarantined) sp.set("onlyQuarantined", "1");
+    if (params.groupBackups) sp.set("groupBackups", "1");
     if (params.limit) sp.set("limit", String(params.limit));
     if (params.offset) sp.set("offset", String(params.offset));
 
@@ -271,7 +283,7 @@ export const api = {
       body: JSON.stringify(data),
     });
     if (!res.ok) throw new Error("Akış güncellenemedi");
-    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/passive-streams"]);
+    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/passive-streams", "/api/console/quarantine"]);
     return res.json();
   },
 
@@ -282,7 +294,7 @@ export const api = {
       body: JSON.stringify({ id, reason }),
     });
     if (!res.ok) throw new Error("Akış karantinaya alınamadı");
-    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/passive-streams"]);
+    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/passive-streams", "/api/console/quarantine"]);
     return res.json();
   },
 
@@ -293,7 +305,7 @@ export const api = {
       body: JSON.stringify({ id, newUrl }),
     });
     if (!res.ok) throw new Error("Akış karantinadan çıkarılamadı");
-    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/passive-streams"]);
+    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/passive-streams", "/api/console/quarantine"]);
     return res.json();
   },
 
@@ -304,7 +316,7 @@ export const api = {
       body: JSON.stringify({ id }),
     });
     if (!res.ok) throw new Error("Akış silinemedi");
-    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/passive-streams"]);
+    invalidateApiCache(["/api/console/overview", "/api/console/streams", "/api/console/vod", "/api/console/passive-streams", "/api/console/quarantine"]);
     return res.json();
   },
 
@@ -385,6 +397,7 @@ export const api = {
     sort?: "quality" | "year_desc" | "year_asc" | "episode_asc" | "latest";
     cinemaGroup?: "yesilcam" | "turk_sinema" | "all_turkish" | "non_turkish";
     quality?: string;
+    genre?: string;
     releaseYear?: number | string;
     q?: string;
     limit?: number;
@@ -403,6 +416,7 @@ export const api = {
     if (params.sort) sp.set("sort", params.sort);
     if (params.cinemaGroup) sp.set("cinemaGroup", params.cinemaGroup);
     if (params.quality) sp.set("quality", params.quality);
+    if (params.genre && params.genre !== "all") sp.set("genre", params.genre);
     if (params.releaseYear !== undefined && params.releaseYear !== "") sp.set("releaseYear", String(params.releaseYear));
     if (params.q) sp.set("q", params.q);
     if (params.limit) sp.set("limit", String(params.limit));
@@ -848,6 +862,28 @@ export const api = {
       staleTtlMs: 30000,
       priority: "normal",
       errorMessage: "Pasif akışlar yüklenemedi",
+    });
+  },
+
+  async getQuarantineList(
+    params: { status?: string; type?: string; reason?: string; q?: string; hideDuplicates?: boolean; limit?: number; offset?: number } = {},
+    forceRefresh = false
+  ): Promise<any> {
+    const sp = new URLSearchParams();
+    if (params.status) sp.set("status", params.status);
+    if (params.type) sp.set("type", params.type);
+    if (params.reason) sp.set("reason", params.reason);
+    if (params.q) sp.set("q", params.q);
+    if (params.hideDuplicates) sp.set("hideDuplicates", "1");
+    if (params.limit) sp.set("limit", String(params.limit));
+    if (params.offset) sp.set("offset", String(params.offset));
+    const qs = sp.toString();
+    return cachedJsonFetch<any>(`/api/console/quarantine${qs ? `?${qs}` : ""}`, {
+      ttlMs: 6000,
+      staleTtlMs: 15000,
+      forceRefresh,
+      priority: "normal",
+      errorMessage: "Karantina kayıtları alınamadı",
     });
   },
 

@@ -77,6 +77,9 @@ const AutonomousVodCard = lazyWithRetry(() =>
 const TvBroEnginePanel = lazyWithRetry(() =>
   import("./TvBroEnginePanel").then((m) => ({ default: m.TvBroEnginePanel }))
 );
+const QuarantineTab = lazyWithRetry(() =>
+  import("./QuarantineTab").then((m) => ({ default: m.QuarantineTab }))
+);
 
 interface Props {
   onNavigate: (route: string) => void;
@@ -91,6 +94,7 @@ const TABS = [
   { id: "foreign_series", label: "Platform & Yabancı", icon: Layers },
   { id: "tv_programs", label: "TV & Komedi", icon: Tv },
   { id: "turkish_cinema", label: "Türk Sineması", icon: Clapperboard },
+  { id: "quarantine", label: "Karantina & Pasif", icon: ShieldAlert },
   { id: "tvbro", label: "TV-Bro & Forumlar", icon: Tv },
   { id: "ai_engine", label: "Yapay Zeka Süreçleri", icon: BrainCircuit },
   { id: "discovery", label: "Otonom Keşif", icon: Globe2 },
@@ -165,6 +169,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState("");
   const [masterProgress, setMasterProgress] = useState<string | null>(null);
+  const [quarantineInitialStatus, setQuarantineInitialStatus] = useState<"quarantined" | "inactive" | "all">("quarantined");
   const [streamsPreset, setStreamsPreset] = useState<{
     filterMode?: "all" | "tr" | "livetv" | "m3u";
     tier?: string;
@@ -360,8 +365,19 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
                     : "text-slate-400 hover:text-white hover:bg-indigo-500/10"
                 }`}
               >
-                <Icon className={`h-4 w-4 shrink-0 ${isActive ? "text-white" : "text-slate-400"}`} />
-                <span className="truncate">{label}</span>
+                <Icon className={`h-4 w-4 shrink-0 ${isActive ? "text-white" : id === "quarantine" ? "text-amber-400" : "text-slate-400"}`} />
+                <span className="truncate flex-1 text-left">{label}</span>
+                {id === "quarantine" && Number(overview?.streams?.quarantined || 0) > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold leading-none ${
+                      isActive
+                        ? "bg-white/25 text-white"
+                        : "bg-amber-500/20 text-amber-300 border border-amber-400/35"
+                    }`}
+                  >
+                    {Number(overview?.streams?.quarantined || 0)}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -793,6 +809,16 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
                 onRefresh={() => loadData(true)}
                 showToast={showToast}
                 onOpenStreamsWithPreset={(preset) => {
+                  if (preset.status === "quarantined") {
+                    setQuarantineInitialStatus("quarantined");
+                    setTab("quarantine");
+                    return;
+                  }
+                  if (preset.status === "dead" || preset.status === "inactive") {
+                    setQuarantineInitialStatus("inactive");
+                    setTab("quarantine");
+                    return;
+                  }
                   setStreamsPreset({ ...preset, nonce: Date.now() });
                   setTab("streams");
                 }}
@@ -860,6 +886,19 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
             {tab === "turkish_cinema" && (
               <TurkishCinemaTab
                 onPreview={(stream) => setPreviewStream(stream)}
+                showToast={showToast}
+              />
+            )}
+
+            {tab === "quarantine" && (
+              <QuarantineTab
+                initialStatus={quarantineInitialStatus}
+                onPreview={(stream) => setPreviewStream(stream)}
+                onOpenTriAgent={(stream) => {
+                  setTriAgentTargetStream(stream);
+                  setIsTriAgentModalOpen(true);
+                }}
+                onChanged={() => loadData(true)}
                 showToast={showToast}
               />
             )}
@@ -1079,6 +1118,8 @@ function OverviewTab({
   const hdCount = Number(streamStats.hd || 0);
   const sdCount = Number(streamStats.sd || 0);
   const queuedJobs = Number(engineStats.queuedJobs || 0);
+  const runningJobs = Number(engineStats.runningJobs || 0);
+  const doneJobs = Number(engineStats.doneJobs || 0);
   const sourceReliability: Array<{
     domain: string;
     source_name?: string;
@@ -1132,7 +1173,7 @@ function OverviewTab({
       kind: "queued",
       label: "Kuyruk & Bekleyenler",
       value: queuedJobs.toLocaleString("tr-TR"),
-      sub: `Test sırası: ${pendingCount.toLocaleString("tr-TR")} akış`,
+      sub: `${runningJobs.toLocaleString("tr-TR")} çalışıyor · ${doneJobs.toLocaleString("tr-TR")} bitti`,
       icon: Boxes,
       sparkColor: "amber",
       sparkValues: foundSeries,
@@ -1284,11 +1325,20 @@ function OverviewTab({
             >
               <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
                 <Film className="w-3 h-3 text-blue-400" />
-                <span>Sinema Filmleri</span>
+                <span>Tüm Sinema Filmleri</span>
               </div>
               <div className="text-lg font-black text-white font-mono tabular-nums mt-1">
                 {Number(streamStats.vodMovies || 0).toLocaleString("tr-TR")}
               </div>
+              {(() => {
+                const trCount = Number(streamStats.vodYesilcam || 0) + Number(streamStats.vodTurkSinema || 0);
+                const worldCount = Math.max(0, Number(streamStats.vodMovies || 0) - trCount);
+                return (
+                  <div className="text-[10px] font-mono text-blue-300/80 mt-0.5 tabular-nums">
+                    {worldCount.toLocaleString("tr-TR")} Dünya · {trCount.toLocaleString("tr-TR")} Türk
+                  </div>
+                );
+              })()}
             </button>
 
             <button
@@ -1881,6 +1931,8 @@ function StreamsTab({
   const [seedingTurkish, setSeedingTurkish] = useState(false);
   const [autoResolving, setAutoResolving] = useState(false);
   const [sortBy, setSortBy] = useState<"priority" | "title_asc" | "title_desc" | "response" | "category">("priority");
+  const [groupBackups, setGroupBackups] = useState(true);
+  const [expandedBackupsId, setExpandedBackupsId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!initialPreset?.nonce) return;
@@ -1903,6 +1955,7 @@ function StreamsTab({
         onlyTurkish: filterMode === "tr",
         onlyLiveTv: true,
         onlyM3u: filterMode === "m3u",
+        groupBackups,
         limit: 150,
         offset,
       });
@@ -1935,7 +1988,7 @@ function StreamsTab({
       fetchStreams(false);
     }, 200);
     return () => clearTimeout(timer);
-  }, [q, tier, status, filterMode]);
+  }, [q, tier, status, filterMode, groupBackups]);
 
   const handleUpdate = async (id: string, patch: { priority?: number; status?: string; remove?: boolean }) => {
     try {
@@ -2067,7 +2120,7 @@ function StreamsTab({
 
       <Card
         title="Akış havuzu"
-        badge={`${sortedStreams.length.toLocaleString("tr-TR")} Görüntülenen`}
+        badge={`${sortedStreams.length.toLocaleString("tr-TR")} ${groupBackups ? "Kanal (Yedekli)" : "Görüntülenen"}`}
         right={
           <div className="flex flex-wrap items-center gap-2">
             {/* Quick Filter Buttons */}
@@ -2166,6 +2219,23 @@ function StreamsTab({
               <option value="480P">480p</option>
               <option value="AUDIO">Ses</option>
             </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                setExpandedBackupsId(null);
+                setGroupBackups((v) => !v);
+              }}
+              className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                groupBackups
+                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-400/35"
+                  : "bg-black/60 text-slate-400 border-white/12 hover:text-white"
+              }`}
+              title="Aynı kanalın tekrarlarını silmeden yedek kaynak olarak birleştirir"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{groupBackups ? "Yedekli: Açık" : "Tüm Kopyalar"}</span>
+            </button>
           </div>
         }
       >
@@ -2188,8 +2258,12 @@ function StreamsTab({
               {sortedStreams.map((s) => {
                 const topluIptv = isTopluIptv(s);
                 const isTr = s.geo_country === "TR" || (s.category && s.category.includes("Ulusal"));
+                const backupCount = s.backup_count || 0;
+                const backups = s.backups || [];
+                const isExpanded = expandedBackupsId === s.id;
                 return (
-                  <tr key={s.id} className="hover:bg-white/[0.04] transition-colors">
+                  <React.Fragment key={s.id}>
+                  <tr className="hover:bg-white/[0.04] transition-colors">
                     <td className="py-2.5 px-4 font-medium text-white max-w-sm truncate">
                       <div className="flex items-center gap-2">
                         <button
@@ -2199,7 +2273,7 @@ function StreamsTab({
                         >
                           <Play className="w-3 h-3 fill-current" />
                         </button>
-                        <div className="flex items-center gap-1.5 truncate">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           {isTr && (
                             <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-bold">
                               TR
@@ -2211,6 +2285,20 @@ function StreamsTab({
                             </span>
                           )}
                           <span className="truncate" title={s.title}>{s.title}</span>
+                          {backupCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedBackupsId(isExpanded ? null : s.id)}
+                              className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border transition-colors ${
+                                isExpanded
+                                  ? "bg-emerald-500/25 text-emerald-200 border-emerald-400/50"
+                                  : "bg-emerald-500/12 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20"
+                              }`}
+                              title="Yedek yayın kaynaklarını göster / gizle"
+                            >
+                              +{backupCount} Yedek
+                            </button>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -2352,6 +2440,68 @@ function StreamsTab({
                       </div>
                     </td>
                   </tr>
+                  {isExpanded && backups.length > 0 && (
+                    <tr className="bg-emerald-950/15">
+                      <td colSpan={9} className="px-6 py-3">
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-mono text-emerald-300 flex items-center gap-2 mb-2">
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>
+                              {s.title} — {backupCount} Yedek Kaynak
+                              {backupCount > backups.length ? ` (ilk ${backups.length} en kaliteli kaynak listeleniyor)` : ""}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            {backups.map((b, idx) => (
+                              <div
+                                key={b.id}
+                                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-black/55 border border-white/10 text-[11px]"
+                              >
+                                <div className="min-w-0 flex items-center gap-2">
+                                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-white/10 text-slate-300 font-mono text-[10px]">
+                                    Yedek {idx + 1}
+                                  </span>
+                                  <span className="truncate text-slate-200 font-medium" title={b.title}>
+                                    {b.quality_tier || b.resolution || "Oto"}
+                                  </span>
+                                  <span className="font-mono text-slate-400 tabular-nums shrink-0">
+                                    {b.response_ms ? `${b.response_ms} ms` : "-"}
+                                  </span>
+                                  <span className="truncate text-slate-500 font-mono text-[10px]">
+                                    {b.source || "-"}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onPreview(b)}
+                                    className="px-2 py-1 rounded bg-blue-500/20 hover:bg-blue-500 text-blue-300 hover:text-white transition-colors inline-flex items-center gap-1"
+                                    title="Bu yedeği oynat"
+                                  >
+                                    <Play className="w-2.5 h-2.5 fill-current" />
+                                    <span>Oynat</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdate(b.id, {
+                                        priority: Math.max((s.priority || 0) + 5, (b.priority || 0) + 10),
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors"
+                                    title="Bu yedeği ana yayın yap"
+                                  >
+                                    Ana Yap
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </React.Fragment>
                 );
               })}
             </tbody>

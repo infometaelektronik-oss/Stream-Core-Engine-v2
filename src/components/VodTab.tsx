@@ -96,6 +96,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
   const [typeFilter, setTypeFilter] = useState<"all" | "movie" | "series">("all");
   const [platformFilter, setPlatformFilter] = useState<string>("all");
   const [broadcasterFilter, setBroadcasterFilter] = useState<string>("all");
+  const [genreFilter, setGenreFilter] = useState<string>("all");
   const [audioLangFilter, setAudioLangFilter] = useState<"all" | "dublaj" | "altyazili" | "yerli" | "orijinal">("all");
   const [sortOrder, setSortOrder] = useState<"quality" | "year_desc" | "year_asc" | "episode_asc" | "latest">("quality");
   const [q, setQ] = useState("");
@@ -132,16 +133,25 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
         api.listVodStreams({
           type: typeFilter !== "all" ? typeFilter : undefined,
           seriesScope:
-            platformFilter === "Ulusal TV" || broadcasterFilter !== "all" || (typeFilter === "series" && !isDigitalPlatform)
+            typeFilter === "movie"
+              ? undefined
+              : platformFilter === "Ulusal TV" || broadcasterFilter !== "all" || (typeFilter === "series" && !isDigitalPlatform)
               ? "turkish"
               : undefined,
-          platformGroup: platformFilter === "Ulusal TV" ? "ulusal_tv" : undefined,
-          platform: platformFilter !== "all" && !isDigitalPlatform ? platformFilter : undefined,
-          platformBrand: isDigitalPlatform && platformFilter !== "Ulusal TV" ? platformFilter : undefined,
-          broadcaster: broadcasterFilter !== "all" ? broadcasterFilter : undefined,
+          platformGroup: typeFilter === "movie" ? undefined : platformFilter === "Ulusal TV" ? "ulusal_tv" : undefined,
+          platform:
+            platformFilter !== "all" && !isDigitalPlatform
+              ? platformFilter
+              : undefined,
+          platformBrand:
+            isDigitalPlatform && platformFilter !== "Ulusal TV"
+              ? platformFilter
+              : undefined,
+          broadcaster: typeFilter === "movie" ? undefined : broadcasterFilter !== "all" ? broadcasterFilter : undefined,
+          genre: typeFilter === "series" ? undefined : genreFilter !== "all" ? genreFilter : undefined,
           audioLang: audioLangFilter !== "all" ? audioLangFilter : undefined,
           sort: sortOrder,
-          cinemaGroup: isDigitalPlatform || isUlusalSelected ? undefined : "non_turkish",
+          cinemaGroup: isDigitalPlatform || (isUlusalSelected && typeFilter !== "movie") ? undefined : "non_turkish",
           q: q || undefined,
           limit: 2500,
           offset: 0,
@@ -166,16 +176,19 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
       const res = await api.listVodStreams({
         type: typeFilter !== "all" ? typeFilter : undefined,
         seriesScope:
-          platformFilter === "Ulusal TV" || broadcasterFilter !== "all" || (typeFilter === "series" && !isDigitalPlatform)
+          typeFilter === "movie"
+            ? undefined
+            : platformFilter === "Ulusal TV" || broadcasterFilter !== "all" || (typeFilter === "series" && !isDigitalPlatform)
             ? "turkish"
             : undefined,
-        platformGroup: platformFilter === "Ulusal TV" ? "ulusal_tv" : undefined,
+        platformGroup: typeFilter === "movie" ? undefined : platformFilter === "Ulusal TV" ? "ulusal_tv" : undefined,
         platform: platformFilter !== "all" && !isDigitalPlatform ? platformFilter : undefined,
         platformBrand: isDigitalPlatform && platformFilter !== "Ulusal TV" ? platformFilter : undefined,
-        broadcaster: broadcasterFilter !== "all" ? broadcasterFilter : undefined,
+        broadcaster: typeFilter === "movie" ? undefined : broadcasterFilter !== "all" ? broadcasterFilter : undefined,
+        genre: typeFilter === "series" ? undefined : genreFilter !== "all" ? genreFilter : undefined,
         audioLang: audioLangFilter !== "all" ? audioLangFilter : undefined,
         sort: sortOrder,
-        cinemaGroup: isDigitalPlatform || isUlusalSelected ? undefined : "non_turkish",
+        cinemaGroup: isDigitalPlatform || (isUlusalSelected && typeFilter !== "movie") ? undefined : "non_turkish",
         q: q || undefined,
         limit: 2500,
         offset: streams.length,
@@ -206,7 +219,7 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
 
   useEffect(() => {
     void loadVodData();
-  }, [typeFilter, platformFilter, broadcasterFilter, audioLangFilter, sortOrder]);
+  }, [typeFilter, platformFilter, broadcasterFilter, genreFilter, audioLangFilter, sortOrder]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -431,7 +444,11 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
           <div className="text-2xl font-black text-white mt-2 font-mono tabular-nums">
             {(overview?.totalNonTurkishMovies ?? streams.filter((s) => s.type === "movie").length).toLocaleString("tr-TR")}
           </div>
-          <div className="text-[11px] text-indigo-300/85 mt-1 font-mono">Saf HLS / Doğrudan MP4</div>
+          <div className="text-[11px] text-indigo-300/85 mt-1 font-mono">
+            {overview?.totalTurkishCinema
+              ? `+${Number(overview.totalTurkishCinema).toLocaleString("tr-TR")} Türk Sineması ayrı · Toplam ${Number(overview.totalMovies || 0).toLocaleString("tr-TR")}`
+              : "Saf HLS / Doğrudan MP4"}
+          </div>
         </div>
 
         <div className="p-4 rounded-2xl glass-card">
@@ -570,7 +587,11 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
                 Tüm İçerik
               </button>
               <button
-                onClick={() => setTypeFilter("movie")}
+                onClick={() => {
+                  setTypeFilter("movie");
+                  if (broadcasterFilter !== "all") setBroadcasterFilter("all");
+                  if (platformFilter === "Ulusal TV") setPlatformFilter("all");
+                }}
                 className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 ${
                   typeFilter === "movie" ? "bg-blue-600/80 text-white font-bold" : "text-slate-400 hover:text-white"
                 }`}
@@ -579,7 +600,10 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
                 Filmler ({overview?.totalNonTurkishMovies ?? streams.filter((s) => s.type === "movie").length})
               </button>
               <button
-                onClick={() => setTypeFilter("series")}
+                onClick={() => {
+                  setTypeFilter("series");
+                  if (genreFilter !== "all") setGenreFilter("all");
+                }}
                 className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 ${
                   typeFilter === "series" ? "bg-violet-600/80 text-white font-bold" : "text-slate-400 hover:text-white"
                 }`}
@@ -712,27 +736,89 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
           </div>
         </div>
 
-        {/* Broadcaster Channel Filters */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/5 text-[11px]">
-          <span className="font-mono text-slate-400 mr-1">Ulusal Kanal:</span>
-          {["all", "TRT 1", "ATV", "Kanal D", "Show TV", "Star TV", "NOW", "TV8"].map((bc) => {
-            const active = broadcasterFilter === bc;
-            return (
-              <button
-                key={bc}
-                type="button"
-                onClick={() => setBroadcasterFilter(bc)}
-                className={`px-2.5 py-1 rounded-lg font-mono font-semibold transition-colors border ${
-                  active
-                    ? "bg-indigo-600/80 text-white border-indigo-400/50"
-                    : "bg-[#050814]/70 text-slate-400 hover:text-white border-white/10"
-                }`}
-              >
-                {bc === "all" ? "Tümü" : bc}
-              </button>
-            );
-          })}
-        </div>
+        {/* Context-Aware Secondary Filter Bar: Ulusal Kanal strictly for Ulusal Diziler, Film Kategorisi for Filmler */}
+        {typeFilter === "series" ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/5 text-[11px]">
+            <span className="font-mono text-slate-400 mr-1">Ulusal Kanal:</span>
+            {["all", "TRT 1", "ATV", "Kanal D", "Show TV", "Star TV", "NOW", "TV8"].map((bc) => {
+              const active = broadcasterFilter === bc;
+              return (
+                <button
+                  key={bc}
+                  type="button"
+                  onClick={() => setBroadcasterFilter(bc)}
+                  className={`px-2.5 py-1 rounded-lg font-mono font-semibold transition-colors border ${
+                    active
+                      ? "bg-indigo-600/80 text-white border-indigo-400/50"
+                      : "bg-[#050814]/70 text-slate-400 hover:text-white border-white/10"
+                  }`}
+                >
+                  {bc === "all" ? "Tümü" : bc}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/5 text-[11px]">
+            <span className="font-mono text-slate-400 mr-1">Film Kategorisi:</span>
+            <button
+              type="button"
+              onClick={() => setGenreFilter("all")}
+              className={`px-2.5 py-1 rounded-lg font-mono font-semibold transition-colors border ${
+                genreFilter === "all"
+                  ? "bg-blue-600/80 text-white border-blue-400/50"
+                  : "bg-[#050814]/70 text-slate-400 hover:text-white border-white/10"
+              }`}
+            >
+              Tümü
+            </button>
+            {(
+              (Array.isArray(overview?.movieGenres) && overview.movieGenres.length > 0
+                ? (overview.movieGenres as Array<{ name: string; count: number }>)
+                : [
+                    "Aksiyon",
+                    "Bilim Kurgu",
+                    "Dram",
+                    "Komedi",
+                    "Korku",
+                    "Gerilim",
+                    "Macera",
+                    "Animasyon",
+                    "Fantastik",
+                    "Romantik",
+                    "Suç",
+                    "Gizem",
+                    "Aile",
+                    "Savaş",
+                    "Tarih",
+                    "Biyografi",
+                    "Belgesel",
+                  ].map((name) => ({ name, count: 0 })))
+            ).map((g) => {
+              const active = genreFilter === g.name;
+              return (
+                <button
+                  key={g.name}
+                  type="button"
+                  onClick={() => {
+                    setGenreFilter(g.name);
+                    if (typeFilter !== "movie") setTypeFilter("movie");
+                    if (broadcasterFilter !== "all") setBroadcasterFilter("all");
+                    if (platformFilter === "Ulusal TV") setPlatformFilter("all");
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-mono font-semibold transition-colors border ${
+                    active
+                      ? "bg-blue-600/80 text-white border-blue-400/50"
+                      : "bg-[#050814]/70 text-slate-400 hover:text-white border-white/10"
+                  }`}
+                >
+                  {g.name}
+                  {g.count > 0 ? ` (${g.count})` : ""}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Main Content Area: Grid Mode vs Table Mode */}
@@ -748,15 +834,102 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
           <p className="text-slate-400 max-w-sm text-xs leading-relaxed">
             Filtreleri temizleyebilir veya "Kuyruğu İşle" butonuna basarak arşivi genişletebilirsiniz.
           </p>
-          <button
-            onClick={handleRunVodWorker}
-            className="mt-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 text-xs font-bold shadow-md shadow-emerald-950/50"
-          >
-            Kuyruğu Şimdi İşle
-          </button>
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+            {(typeFilter !== "all" || platformFilter !== "all" || broadcasterFilter !== "all" || genreFilter !== "all" || audioLangFilter !== "all" || q.trim()) && (
+              <button
+                onClick={() => {
+                  setTypeFilter("all");
+                  setPlatformFilter("all");
+                  setBroadcasterFilter("all");
+                  setGenreFilter("all");
+                  setAudioLangFilter("all");
+                  setQ("");
+                }}
+                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 border border-white/15 text-xs font-semibold"
+              >
+                Filtreleri Temizle
+              </button>
+            )}
+            <button
+              onClick={handleRunVodWorker}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 text-xs font-bold shadow-md shadow-emerald-950/50"
+            >
+              Kuyruğu Şimdi İşle
+            </button>
+          </div>
         </div>
       ) : viewMode === "grouped" ? (
         <div className="space-y-6">
+          {movieItems.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-xs text-slate-400 px-1">
+                <span className="font-semibold text-slate-200">
+                  {(() => {
+                    const rawMovieCount = streams.filter((s) => s.type === "movie").length;
+                    return rawMovieCount > movieItems.length
+                      ? `Sinema Filmleri · ${movieItems.length} Benzersiz Film (${rawMovieCount} kayıt, ${rawMovieCount - movieItems.length} kopya birleştirildi)`
+                      : `Sinema Filmleri · ${movieItems.length} Film`;
+                  })()}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                {movieItems.map((s) => (
+                  <div
+                    key={s.id}
+                    onClick={() => onPreview(s)}
+                    className="group relative rounded-2xl overflow-hidden bg-black/60 border border-white/10 hover:border-emerald-500/40 transition-all cursor-pointer flex flex-col"
+                  >
+                    <div className="relative aspect-[2/3] w-full overflow-hidden bg-black/75">
+                      <StreamPoster
+                        src={s.poster_image_url}
+                        alt={s.title}
+                        variant="movie"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black via-black/30 to-transparent opacity-80 group-hover:opacity-60 transition-opacity" />
+                      <div className="absolute top-2 left-2 right-2 flex items-center justify-between text-[10px] font-mono">
+                        <span className="px-1.5 py-0.5 rounded bg-black/80 text-emerald-400 font-bold">
+                          {s.resolution && s.resolution !== "unknown" && s.resolution !== "auto"
+                            ? s.resolution.toUpperCase()
+                            : s.quality_tier || "HD"}
+                        </span>
+                        {s.release_year && (
+                          <span className="px-1.5 py-0.5 rounded bg-black/80 text-amber-300 font-bold">
+                            {s.release_year}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="p-3 flex-1 flex flex-col justify-between">
+                      <div>
+                        <h4 className="text-xs font-bold text-white line-clamp-1" title={s.title}>
+                          {s.title}
+                        </h4>
+                        <div className="flex items-center justify-between gap-1 mt-1">
+                          <span className="text-[11px] text-slate-400 line-clamp-1">
+                            {s.genres ? s.genres.split(",")[0].trim() : s.platform_brand || s.category || "Sinema"}
+                          </span>
+                          {(() => {
+                            const badge = getVodAudioBadgeMeta(s.audio_lang);
+                            return (
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 ${badge.cls}`}>
+                                {badge.label}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                      <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[10px] font-mono text-slate-500">
+                        <span className="truncate max-w-[90px]">{s.source || "VOD"}</span>
+                        <span className="text-emerald-400 font-medium">İzle</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {groupedSeriesItems.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs text-slate-400 px-1">
@@ -836,71 +1009,6 @@ export function VodTab({ onPreview, onOpenM3uModal, onOpenM3u, showToast }: Prop
                     </div>
                   );
                 })}
-              </div>
-            </div>
-          )}
-
-          {movieItems.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs text-slate-400 px-1">
-                <span className="font-semibold text-slate-200">
-                  Sinema Filmleri · {movieItems.length} Film
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-                {movieItems.map((s) => (
-                  <div
-                    key={s.id}
-                    onClick={() => onPreview(s)}
-                    className="group relative rounded-2xl overflow-hidden bg-black/60 border border-white/10 hover:border-emerald-500/40 transition-all cursor-pointer flex flex-col"
-                  >
-                    <div className="relative aspect-[2/3] w-full overflow-hidden bg-black/75">
-                      <StreamPoster
-                        src={s.poster_image_url}
-                        alt={s.title}
-                        variant="movie"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black via-black/30 to-transparent opacity-80 group-hover:opacity-60 transition-opacity" />
-                      <div className="absolute top-2 left-2 right-2 flex items-center justify-between text-[10px] font-mono">
-                        <span className="px-1.5 py-0.5 rounded bg-black/80 text-emerald-400 font-bold">
-                          {s.resolution && s.resolution !== "unknown" && s.resolution !== "auto"
-                            ? s.resolution.toUpperCase()
-                            : s.quality_tier || "HD"}
-                        </span>
-                        {s.release_year && (
-                          <span className="px-1.5 py-0.5 rounded bg-black/80 text-amber-300 font-bold">
-                            {s.release_year}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="p-3 flex-1 flex flex-col justify-between">
-                      <div>
-                        <h4 className="text-xs font-bold text-white line-clamp-1" title={s.title}>
-                          {s.title}
-                        </h4>
-                        <div className="flex items-center justify-between gap-1 mt-1">
-                          <span className="text-[11px] text-slate-400 line-clamp-1">
-                            {s.platform_brand || s.category || "Sinema"}
-                          </span>
-                          {(() => {
-                            const badge = getVodAudioBadgeMeta(s.audio_lang);
-                            return (
-                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 ${badge.cls}`}>
-                                {badge.label}
-                              </span>
-                            );
-                          })()}
-                        </div>
-                      </div>
-                      <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[10px] font-mono text-slate-500">
-                        <span className="truncate max-w-[90px]">{s.source || "VOD"}</span>
-                        <span className="text-emerald-400 font-medium">İzle</span>
-                      </div>
-                    </div>
-                  </div>
-                ))}
               </div>
             </div>
           )}

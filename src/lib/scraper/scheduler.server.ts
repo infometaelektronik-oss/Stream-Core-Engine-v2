@@ -592,6 +592,25 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
   const startedAtMs = Date.now();
   const startedAtIso = new Date(startedAtMs).toISOString();
 
+  // Release any orphaned 'running' locks left behind by a previous process crash/restart
+  try {
+    const res = getRawDb()
+      .prepare("UPDATE crawl_jobs SET status = 'queued', locked_at = NULL WHERE status = 'running'")
+      .run();
+    const released = Number((res as any)?.changes || 0);
+    if (released > 0) {
+      recordSchedulerLog(
+        "info",
+        "scheduler",
+        `[Başlangıç Kurtarma] Önceki oturumdan kalan ${released} kilitli 'running' kuyruk işi tekrar kuyruğa alındı.`,
+        { released }
+      );
+      console.log(`[Scheduler:startup] Released ${released} orphaned running crawl_jobs back to queued.`);
+    }
+  } catch (err) {
+    console.warn("[Scheduler:startup] Orphaned lock release skipped:", err instanceof Error ? err.message : String(err));
+  }
+
   let stopped = false;
   let sleepResolve: (() => void) | null = null;
   let sleepTimer: ReturnType<typeof setTimeout> | null = null;

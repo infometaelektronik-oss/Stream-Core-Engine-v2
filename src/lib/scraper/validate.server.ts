@@ -736,9 +736,17 @@ export async function validateStream(
           r.variants.find((v) => Boolean(v.url));
 
         if (playableVariant?.url) {
+          let subReferer = r.customHeaders.Referer ?? url;
+          if (subReferer.length > 256) {
+            try {
+              subReferer = `${new URL(subReferer).origin}/`;
+            } catch {
+              subReferer = undefined as any;
+            }
+          }
           const subRes = await smartFetch(playableVariant.url, {
             timeoutMs: remBudget(3000),
-            referer: r.customHeaders.Referer ?? url,
+            referer: subReferer,
             extraHeaders: prepareOutgoingStreamHeaders(smartHeaders, true),
             kind: "media",
             country,

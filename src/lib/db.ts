@@ -1082,10 +1082,24 @@ export function backupDatabase(opts: { keep?: number } = {}): { ok: boolean; fil
         path.join(backupDir, "engine_settings.json"),
         db.prepare("SELECT * FROM engine_settings").all()
       );
-      atomicWriteJson(
-        path.join(backupDir, "crawl_jobs.json"),
-        db.prepare("SELECT * FROM crawl_jobs ORDER BY created_at DESC LIMIT 5000").all()
-      );
+      const jobsPath = path.join(backupDir, "crawl_jobs.json");
+      const cleanJobsPath = path.join(backupDir, "crawl_jobs.clean.json");
+      const liveJobs = db.prepare("SELECT * FROM crawl_jobs ORDER BY created_at DESC LIMIT 5000").all() as any[];
+      const existingJobsLen = readJsonArrayLength(jobsPath);
+      const existingCleanJobsLen = readJsonArrayLength(cleanJobsPath);
+      if (existingJobsLen >= 100 && liveJobs.length < existingJobsLen * 0.5) {
+        if (existingJobsLen > existingCleanJobsLen) {
+          fs.copyFileSync(jobsPath, cleanJobsPath);
+        }
+      } else if (liveJobs.length > 0) {
+        atomicWriteJson(jobsPath, liveJobs);
+        if (liveJobs.length >= 100 && liveJobs.length >= existingCleanJobsLen * 0.9) {
+          try {
+            fs.copyFileSync(jobsPath, `${cleanJobsPath}.tmp`);
+            fs.renameSync(`${cleanJobsPath}.tmp`, cleanJobsPath);
+          } catch {}
+        }
+      }
     } catch {}
 
     let pruned = 0;
@@ -1485,6 +1499,9 @@ function initSchema(db: DatabaseSync) {
     db.exec("ALTER TABLE autonomous_streams ADD COLUMN iptv_group TEXT;");
   } catch {}
   try {
+    db.exec("ALTER TABLE autonomous_streams ADD COLUMN genres TEXT;");
+  } catch {}
+  try {
     db.exec("CREATE INDEX IF NOT EXISTS idx_streams_year ON autonomous_streams(release_year DESC);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_streams_broadcaster ON autonomous_streams(broadcaster);");
     db.exec("CREATE INDEX IF NOT EXISTS idx_streams_audio_lang ON autonomous_streams(audio_lang);");
@@ -1847,6 +1864,59 @@ function seedIfEmpty(db: DatabaseSync) {
     }
   }
 
+  // Auto-restore missing crawl_jobs from backup JSON if live queue shrank after a container/DB reset
+  try {
+    const liveJobCount = (db.prepare("SELECT count(*) as c FROM crawl_jobs").get() as { c: number }).c;
+    const jobCandidates = [
+      path.join(backupDir, "crawl_jobs.clean.json"),
+      path.join(backupDir, "crawl_jobs.json"),
+    ];
+    let bestJobs: any[] = [];
+    let bestJobFile = "";
+    for (const cand of jobCandidates) {
+      const arr = readBackupJsonArray(cand);
+      if (arr.length > bestJobs.length) {
+        bestJobs = arr;
+        bestJobFile = path.basename(cand);
+      }
+    }
+    if (bestJobs.length >= 100 && liveJobCount < bestJobs.length * 0.5) {
+      let restoredJobs = 0;
+      const insertJob = db.prepare(`
+        INSERT OR IGNORE INTO crawl_jobs (
+          id, url, referer, depth, status, attempts, error, locked_at, finished_at, created_at, next_retry_at, error_kind
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      withTransaction(db, () => {
+        for (const j of bestJobs) {
+          if (!j?.url || isBlockedMediaDomainOrUrl(j.url, "crawl_job", undefined, j.id)) continue;
+          const rawStatus = String(j.status || "queued");
+          const safeStatus = rawStatus === "running" ? "queued" : rawStatus;
+          const info = insertJob.run(
+            j.id || crypto.randomUUID(),
+            String(j.url),
+            j.referer || null,
+            Number(j.depth || 0),
+            safeStatus,
+            Number(j.attempts || 0),
+            j.error || null,
+            safeStatus === "queued" ? null : (j.locked_at || null),
+            safeStatus === "queued" ? null : (j.finished_at || null),
+            j.created_at || new Date().toISOString(),
+            j.next_retry_at || null,
+            j.error_kind || null
+          );
+          if (Number((info as any)?.changes || 0) > 0) restoredJobs++;
+        }
+      });
+      if (restoredJobs > 0) {
+        console.log(`[DB Auto-Restore] Merged ${restoredJobs} missing crawl_jobs from ${bestJobFile} (live was ${liveJobCount}, backup had ${bestJobs.length}).`);
+      }
+    }
+  } catch (err) {
+    console.warn("[DB Auto-Restore] crawl_jobs merge error:", err);
+  }
+
   // Always ensure official Turkish channels & series are loaded cleanly
   seedTurkishChannels(db);
   seedHdFilmCehennemi(db);
@@ -2007,7 +2077,7 @@ function seedIfEmpty(db: DatabaseSync) {
           AND status != 'quarantined'
       `).run(nowIso);
 
-      // Quarantine non-media search/sample/clip pages mistakenly admitted as streams
+      // Quarantine genuinely non-media search/sample/clip pages (never blanket-ban gist.github.com HLS or ATV video clips)
       db.prepare(`
         UPDATE autonomous_streams
         SET status = 'quarantined',
@@ -2016,13 +2086,42 @@ function seedIfEmpty(db: DatabaseSync) {
             updated_at = ?
         WHERE status != 'quarantined'
           AND (
-            lower(coalesce(source, '')) IN ('gist.github.com', 'gs.yandex.com.tr', 'electronics.alibaba.com', 'developerinsider.co')
+            lower(coalesce(source, '')) IN ('gs.yandex.com.tr', 'electronics.alibaba.com', 'developerinsider.co')
             OR lower(title) LIKE '%how to download%'
             OR lower(title) LIKE '%yandex video%'
             OR lower(stream_url) LIKE '%sample.vodobox.net%'
             OR lower(stream_url) LIKE '%videocdn.alibaba.com%'
-            OR lower(coalesce(source_website, '')) LIKE '%ozelvideo/izle%'
+            OR lower(stream_url) LIKE '%video-preview.s3.yandex.net%'
+            OR lower(stream_url) LIKE '%cloud.video.taobao.com%'
           )
+      `).run(nowIso);
+
+      // Reclassify ATV TV program/special-clip rows mistakenly tagged as cinema movies into 'program'
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET type = 'program',
+            media_kind = 'program',
+            category = CASE WHEN category IS NULL OR category IN ('Diğer', 'Sinema', 'Film') THEN 'TV Programı' ELSE category END,
+            updated_at = ?
+        WHERE type = 'movie'
+          AND lower(coalesce(source, '')) = 'www.atv.com.tr'
+          AND (
+            lower(title) LIKE '%programı%'
+            OR lower(title) LIKE '%müge anlı%'
+            OR lower(title) LIKE '%nihat hatipoğlu%'
+            OR lower(title) LIKE '%özel videosu%'
+            OR lower(title) LIKE '%esra erol%'
+          )
+      `).run(nowIso);
+
+      // Ensure YouTube watch URLs in quarantine always have an explicit, readable reason
+      db.prepare(`
+        UPDATE autonomous_streams
+        SET quarantine_reason = 'YouTube watch URL dahili oynatıcıda doğrudan HLS/MP4 akışı vermiyor',
+            updated_at = ?
+        WHERE status = 'quarantined'
+          AND (quarantine_reason IS NULL OR trim(quarantine_reason) = '')
+          AND (lower(stream_url) LIKE '%youtube.com/watch%' OR lower(stream_url) LIKE '%youtu.be/%')
       `).run(nowIso);
 
       // Normalize TrDiziIzle & Turkish national series rows so they stay in Yerli Diziler, not Yabancı Diziler
@@ -3953,7 +4052,18 @@ export function getOverviewData() {
     };
 
   const { total, active, pending, quarantined, dead, fhd, hd, sd, liveTvActive, newsCount, programCount, comedyProgramCount } = streamCounts;
-  const queuedJobs = (db.prepare("SELECT count(*) as c FROM crawl_jobs WHERE status = 'queued'").get() as { c: number }).c;
+  const jobStatusRows = db
+    .prepare("SELECT status, count(*) as c FROM crawl_jobs GROUP BY status")
+    .all() as Array<{ status: string; c: number }>;
+  const jobCounts: Record<string, number> = { queued: 0, running: 0, done: 0, skipped: 0, dead: 0 };
+  for (const r of jobStatusRows) {
+    jobCounts[r.status] = Number(r.c || 0);
+  }
+  const queuedJobs = jobCounts.queued || 0;
+  const runningJobs = jobCounts.running || 0;
+  const doneJobs = jobCounts.done || 0;
+  const skippedJobs = jobCounts.skipped || 0;
+  const deadJobs = jobCounts.dead || 0;
   const activeProxies = (db.prepare("SELECT count(*) as c FROM proxies WHERE active = 1 AND (cooldown_until IS NULL OR cooldown_until <= ?)").get(new Date().toISOString()) as { c: number }).c;
   const activeClients = (db.prepare("SELECT count(*) as c FROM api_clients WHERE active = 1").get() as { c: number }).c;
   const totalQueries = (db.prepare("SELECT count(*) as c FROM discovery_queries WHERE active = 1").get() as { c: number }).c;
@@ -4021,6 +4131,10 @@ export function getOverviewData() {
     },
     engine: {
       queuedJobs,
+      runningJobs,
+      doneJobs,
+      skippedJobs,
+      deadJobs,
       activeProxies,
       activeSkillsCount,
       scrapingSkills,

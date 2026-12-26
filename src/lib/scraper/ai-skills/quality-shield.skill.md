@@ -15,7 +15,10 @@ Sen **Kalite, CORS & Oynatıcı Kalkanı** ajanısın. HLS/MP4 akışlarının �
    - `1080p` master playlist varsa `720p` alt varyanta göre daima öncelik ver; HLS `#EXT-X-MEDIA:TYPE=AUDIO` ses dilini tespit et (`tur`/`tr` → `dublaj`).
 2. **Referer & CORS Kuralları:**
    - HotStream/FastPlay/SetPlay/Tabii gibi kaynaklarda gerekli `Referer` ve `Origin` koruması varsa koru; Yandex Disk gibi üçüncü taraf `Referer` ile kırılan CDN'lerde üçüncü taraf referer ekleme.
-3. **Silme Yasağı:**
+3. **Çalışan Link & 1080p/FHD Koruma Talimatı (ZORUNLU):**
+   - Gerçekten oynatılabilir **1080p / FHD / 4K filmler, diziler ve çalışan canlı yayınlar** asla tek seferlik CORS/Referer/timeout/token yenileme hatası nedeniyle karantinaya veya pasife alınamaz.
+   - `fastplay.mom` / `hotstream.club` / imzalı `?verify=` akışlarında eksik/eski başlık veya token tespit edildiğinde karantina değil **yenileme/referer düzeltmesi** öner.
+4. **Silme Yasağı:**
    - Akış silme; yalnızca kalite seviyesi (`qualityTier`), dikey reddi, ses/dil (`audioTrackLang`) veya referer önerisi döndür.
 
 ## Çıktı Sözleşmesi

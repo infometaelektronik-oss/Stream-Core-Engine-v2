@@ -80,6 +80,8 @@ import {
   TURK_SINEMA_SQL_CONDITION,
 } from "./turkish-cinema-classifier";
 import { backfillMissingVodPosters, resolveAllMissingVodPosters } from "./scraper/poster-resolver.server";
+import { classifyMovieGenres, getMovieGenreCounts } from "./scraper/movie-genre-classifier.server";
+import { groupLiveChannelBackups } from "./live-channel-grouping";
 import {
   getActiveSchedulerStatus,
   updateAutonomousVodConfig,
@@ -983,9 +985,23 @@ export async function handleStreamProxy(req: Request, res: Response) {
     }
   }
 
-  // All candidates (primary + failover mirrors) failed: quarantine group/stream cleanly
+  // All candidates (primary + failover mirrors) failed: never quarantine working/1080p streams on a single transient 502
   if (!override) {
-    if (row.failover_group) {
+    const nextFail = Number(row.failure_count || 0) + 1;
+    const isHighResOrTokenVod =
+      (row.type === "movie" || row.type === "series") &&
+      (/\b(1080p?|fhd|full\s*hd|4k|uhd|2160p?)\b/i.test(
+        `${row.quality_tier || ""} ${row.resolution || ""} ${row.title || ""} ${row.stream_url || ""}`
+      ) ||
+        /fastplay\.mom|hdfilmcehennemi\./i.test(`${row.source_website || ""} ${row.stream_url || ""}`));
+    const minProxyFails = isHighResOrTokenVod ? 4 : 2;
+    const nowIso = new Date().toISOString();
+
+    if (nextFail < minProxyFails) {
+      db.prepare(
+        `UPDATE autonomous_streams SET failure_count = ?, first_failed_at = COALESCE(first_failed_at, ?), updated_at = ? WHERE id = ?`
+      ).run(nextFail, nowIso, nowIso, row.id);
+    } else if (row.failover_group) {
       quarantineFailoverGroup(row.failover_group, "Tüm ayna kaynaklar (failover_group) yanıt vermedi / 502");
     } else {
       quarantineStream(row.id, "Akış kaynağı yanıt vermedi / 502");
@@ -1179,8 +1195,30 @@ export function handleConsoleStreams(req: Request, res: Response) {
     const onlyVod = req.query.onlyVod === "1" || req.query.onlyVod === "true";
     const onlyNews = req.query.onlyNews === "1" || req.query.onlyNews === "true";
     const onlyQuarantined = req.query.onlyQuarantined === "1" || req.query.onlyQuarantined === "true";
+    const groupBackups = req.query.groupBackups === "1" || req.query.groupBackups === "true";
     const limit = Number(req.query.limit) || 300;
     const offset = Number(req.query.offset) || 0;
+
+    if (groupBackups) {
+      const pool = listStreamsFiltered({
+        q,
+        status,
+        tier,
+        type,
+        onlyTurkish,
+        onlyUnknown,
+        onlyM3u,
+        onlyLiveTv,
+        onlyVod,
+        onlyNews,
+        onlyQuarantined,
+        limit: 10000,
+        offset: 0,
+      });
+      const grouped = groupLiveChannelBackups(pool, 15);
+      res.json(grouped.slice(offset, offset + limit));
+      return;
+    }
 
     const data = listStreamsFiltered({ q, status, tier, type, onlyTurkish, onlyUnknown, onlyM3u, onlyLiveTv, onlyVod, onlyNews, onlyQuarantined, limit, offset });
     res.json(data);
@@ -2177,7 +2215,10 @@ export function handleConsoleVodOverview(req: Request, res: Response) {
       return;
     }
     const data = getVodOverviewData();
-    const payload = { ok: true, ...data };
+    const movieGenres = getMovieGenreCounts(
+      `${PURE_VOD_SQL_CONDITION} AND NOT ((${YESILCAM_SQL_CONDITION}) OR (${TURK_SINEMA_SQL_CONDITION}))`
+    );
+    const payload = { ok: true, ...data, movieGenres };
     setCachedJson("vod_overview", payload);
     res.json(payload);
   } catch (err: any) {
@@ -2207,6 +2248,7 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
     const originScope = req.query.originScope as string | undefined;
     const audioLang = req.query.audioLang as string | undefined;
     const quality = req.query.quality as string | undefined;
+    const genre = req.query.genre as string | undefined;
     const releaseYearRaw = req.query.releaseYear as string | undefined;
     const q = req.query.q as string | undefined;
     const limit = Math.min(Math.max(Number(req.query.limit) || 250, 1), 3000);
@@ -2329,13 +2371,17 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
       whereSql += ` AND upper(coalesce(quality_tier, '')) = ?`;
       params.push(quality.toUpperCase());
     }
+    if (genre && genre !== "all") {
+      whereSql += ` AND lower(coalesce(genres, '')) LIKE ?`;
+      params.push(`%${genre.trim().toLowerCase()}%`);
+    }
     if (releaseYearRaw && /^\d{4}$/.test(releaseYearRaw.trim())) {
       whereSql += ` AND release_year = ?`;
       params.push(parseInt(releaseYearRaw.trim(), 10));
     }
     if (q) {
-      whereSql += ` AND (title LIKE ? OR category LIKE ? OR source LIKE ? OR stream_url LIKE ? OR coalesce(broadcaster, '') LIKE ? OR coalesce(platform_brand, '') LIKE ?)`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+      whereSql += ` AND (title LIKE ? OR category LIKE ? OR coalesce(genres, '') LIKE ? OR source LIKE ? OR stream_url LIKE ? OR coalesce(broadcaster, '') LIKE ? OR coalesce(platform_brand, '') LIKE ?)`;
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
     }
 
     const totalRow = db
@@ -2363,7 +2409,7 @@ export function handleConsoleVodStreams(req: Request, res: Response) {
     }
 
     const sql = `
-      SELECT id, title, type, category, stream_url, poster_image_url, resolution,
+      SELECT id, title, type, category, genres, stream_url, poster_image_url, resolution,
              quality_tier, bitrate_kbps, response_ms, source, source_website,
              status, priority, geo_country, release_year, broadcaster, season_number, episode_number,
              audio_lang, platform_brand, origin_scope, media_kind, iptv_group,
@@ -2566,6 +2612,179 @@ export function handleConsolePassiveStreams(req: Request, res: Response) {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+}
+
+export function handleConsoleQuarantineList(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const statusParam = String(req.query.status || "quarantined").trim().toLowerCase();
+    const typeParam = String(req.query.type || "all").trim().toLowerCase();
+    const reasonParam = String(req.query.reason || "").trim();
+    const hideDuplicates = String(req.query.hideDuplicates || "0") === "1";
+    const q = String(req.query.q || "").trim();
+    const limit = Math.max(10, Math.min(Number(req.query.limit) || 120, 400));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+
+    const statusCountsRows = db
+      .prepare(
+        `SELECT status, COALESCE(type, 'unknown') as type, COUNT(*) as c
+         FROM autonomous_streams
+         WHERE status IN ('quarantined', 'inactive', 'dead')
+         GROUP BY status, COALESCE(type, 'unknown')`
+      )
+      .all() as Array<{ status: string; type: string; c: number }>;
+
+    const activeCopyLookupSql = `(
+      EXISTS (
+        SELECT 1 FROM autonomous_streams a
+        WHERE a.type = autonomous_streams.type
+          AND a.normalized_title = autonomous_streams.normalized_title
+          AND a.status = 'active' AND a.is_active = 1 AND a.id != autonomous_streams.id
+      )
+      OR COALESCE(autonomous_streams.quarantine_reason, '') LIKE 'Mükerrer%'
+    )`;
+
+    const dupMovieCountRow = db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN ${activeCopyLookupSql} THEN 1 ELSE 0 END) as dup_movies,
+           SUM(CASE WHEN NOT ${activeCopyLookupSql} THEN 1 ELSE 0 END) as real_movies
+         FROM autonomous_streams
+         WHERE type = 'movie' AND status IN ('quarantined', 'inactive', 'dead')`
+      )
+      .get() as { dup_movies?: number; real_movies?: number } | undefined;
+
+    const makeEmptyBucket = () => ({
+      total: 0,
+      live_tv: 0,
+      movie: 0,
+      series: 0,
+      news: 0,
+      program: 0,
+      radio: 0,
+      other: 0,
+    });
+    const byStatus: Record<string, ReturnType<typeof makeEmptyBucket>> = {
+      quarantined: makeEmptyBucket(),
+      inactive: makeEmptyBucket(),
+      dead: makeEmptyBucket(),
+      all: makeEmptyBucket(),
+    };
+    for (const r of statusCountsRows) {
+      const st = r.status;
+      const cnt = Number(r.c || 0);
+      const t = r.type === "live_tv" || r.type === "movie" || r.type === "series" || r.type === "news" || r.type === "program" || r.type === "radio"
+        ? r.type
+        : "other";
+      if (byStatus[st]) {
+        byStatus[st].total += cnt;
+        byStatus[st][t] += cnt;
+      }
+      byStatus.all.total += cnt;
+      byStatus.all[t] += cnt;
+    }
+
+    const whereParts: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (statusParam === "quarantined" || statusParam === "inactive" || statusParam === "dead") {
+      whereParts.push("status = ?");
+      params.push(statusParam);
+    } else {
+      whereParts.push("status IN ('quarantined', 'inactive', 'dead')");
+    }
+
+    if (typeParam === "program_radio") {
+      whereParts.push("type IN ('program', 'radio')");
+    } else if (typeParam && typeParam !== "all") {
+      whereParts.push("type = ?");
+      params.push(typeParam);
+    }
+
+    if (hideDuplicates) {
+      whereParts.push(`NOT ${activeCopyLookupSql}`);
+    }
+
+    if (reasonParam === "__none__") {
+      whereParts.push("(quarantine_reason IS NULL OR trim(quarantine_reason) = '')");
+    } else if (reasonParam) {
+      whereParts.push("quarantine_reason = ?");
+      params.push(reasonParam);
+    }
+
+    if (q) {
+      whereParts.push("(title LIKE ? OR stream_url LIKE ? OR source LIKE ? OR COALESCE(category, '') LIKE ? OR COALESCE(quarantine_reason, '') LIKE ?)");
+      const like = `%${q}%`;
+      params.push(like, like, like, like, like);
+    }
+
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
+
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) as c FROM autonomous_streams ${whereSql}`)
+      .get(...params) as { c?: number };
+
+    const items = db
+      .prepare(
+        `SELECT id, title, type, category, stream_url, poster_image_url, resolution, quality_tier,
+                bitrate_kbps, response_ms, status, failure_count, source, source_website,
+                geo_country, quarantine_reason, quarantined_at, first_failed_at, last_checked_at,
+                updated_at, custom_headers,
+                CASE WHEN ${activeCopyLookupSql} THEN 1 ELSE 0 END as has_active_copy
+         FROM autonomous_streams
+         ${whereSql}
+         ORDER BY
+           CASE WHEN status = 'quarantined' THEN 0 WHEN status = 'dead' THEN 1 ELSE 2 END,
+           CASE WHEN ${activeCopyLookupSql} THEN 1 ELSE 0 END,
+           COALESCE(quarantined_at, updated_at, last_checked_at) DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset) as any[];
+
+    const reasonStatusSql =
+      statusParam === "quarantined" || statusParam === "inactive" || statusParam === "dead"
+        ? `WHERE status = ?`
+        : `WHERE status IN ('quarantined', 'inactive', 'dead')`;
+    const reasonParams =
+      statusParam === "quarantined" || statusParam === "inactive" || statusParam === "dead"
+        ? [statusParam]
+        : [];
+    const topReasons = db
+      .prepare(
+        `SELECT CASE WHEN quarantine_reason IS NULL OR trim(quarantine_reason) = '' THEN '__none__' ELSE quarantine_reason END as reason,
+                COUNT(*) as count
+         FROM autonomous_streams
+         ${reasonStatusSql}
+         GROUP BY reason
+         ORDER BY count DESC
+         LIMIT 20`
+      )
+      .all(...reasonParams) as Array<{ reason: string; count: number }>;
+
+    res.json({
+      ok: true,
+      total: Number(totalRow?.c || 0),
+      limit,
+      offset,
+      byStatus,
+      movieSummary: {
+        duplicateBackups: Number(dupMovieCountRow?.dup_movies || 0),
+        realMissing: Number(dupMovieCountRow?.real_movies || 0),
+      },
+      topReasons,
+      items: items.map((row) => {
+        let customHeaders: Record<string, string> = {};
+        if (typeof row.custom_headers === "string" && row.custom_headers.trim()) {
+          try {
+            customHeaders = JSON.parse(row.custom_headers);
+          } catch {}
+        }
+        return { ...row, has_active_copy: Boolean(row.has_active_copy), custom_headers: customHeaders };
+      }),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Karantina listesi alınamadı" });
   }
 }
 
@@ -3930,6 +4149,19 @@ export async function handleConsoleMasterEngineDrmAnalyze(req: Request, res: Res
     res.json(analysis);
   } catch (err: any) {
     res.status(400).json({ ok: false, error: err?.message || "Manifest DRM analizi başarısız." });
+  }
+}
+
+export async function handleConsoleVodClassifyGenres(req: Request, res: Response) {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const limit = typeof body.limit === "number" ? body.limit : 500;
+    const forceAll = body.forceAll === true;
+    const result = await classifyMovieGenres({ limit, forceAll });
+    invalidateApiReadCache();
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Film türleri sınıflandırılamadı." });
   }
 }
 

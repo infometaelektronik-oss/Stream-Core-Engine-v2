@@ -983,7 +983,7 @@ export async function runHealthCheck(): Promise<HealthSummary> {
   // Check active & quarantined streams cleanly separated from pending queue
   const rowsList = getRawDb()
     .prepare(
-      `SELECT id, title, stream_url, failure_count, status, choicely_id, source_website, custom_headers, geo_country, first_failed_at, quarantined_at
+      `SELECT id, title, type, quality_tier, resolution, stream_url, failure_count, status, choicely_id, source_website, custom_headers, geo_country, first_failed_at, quarantined_at
        FROM autonomous_streams
        WHERE status IN ('active', 'quarantined')
          AND COALESCE(source, '') NOT LIKE 'youtube:%'
@@ -994,18 +994,42 @@ export async function runHealthCheck(): Promise<HealthSummary> {
     )
     .all(limit) as any[];
 
+  const isProtectedHighResVod = (row: any): boolean => {
+    const t = String(row?.type || "").toLowerCase();
+    if (t !== "movie" && t !== "series") return false;
+    const marker = `${row?.quality_tier || ""} ${row?.resolution || ""} ${row?.title || ""} ${row?.stream_url || ""}`;
+    return /\b(1080p?|fhd|full\s*hd|4k|uhd|2160p?)\b/i.test(marker);
+  };
+
+  const isRefreshableTokenStream = (row: any): boolean => {
+    const hdrs = String(row?.custom_headers || "");
+    const u = String(row?.stream_url || "");
+    const src = String(row?.source_website || "");
+    return (
+      /X-FastPlay-Embed|X-FilmCehennemi-Page/i.test(hdrs) ||
+      /fastplay\.mom|hdfilmcehennemi\./i.test(`${u} ${src}`)
+    );
+  };
+
   const buffer: LogRow[] = [
     { level: "info", phase: "health", message: `Otonom sağlık taraması: ${rowsList.length} aktif/karantina akış` },
   ];
-  const failedItems: Array<{ row: any; candidate: DeadProbeCandidate; transientFailure: boolean }> = [];
+  const failedItems: Array<{
+    row: any;
+    candidate: DeadProbeCandidate;
+    transientFailure: boolean;
+    protectedVod: boolean;
+    refreshableToken: boolean;
+  }> = [];
 
   await pooled(rowsList, healthConcurrency, async (row: any) => {
     summary.checked += 1;
+    const parsedHdrs = parseCustomHeaders(row.custom_headers);
     const v = await validateStream(
       row.stream_url,
       row.source_website ?? undefined,
       row.geo_country ?? undefined,
-      parseCustomHeaders(row.custom_headers)
+      parsedHdrs
     );
     const now = new Date().toISOString();
     if (v.ok && (v.isVideo || v.qualityTier === "AUDIO")) {
@@ -1038,6 +1062,81 @@ export async function runHealthCheck(): Promise<HealthSummary> {
       );
       if (row.status !== "active") summary.restored += 1;
     } else {
+      const refreshableToken = isRefreshableTokenStream(row);
+      const protectedVod = isProtectedHighResVod(row);
+
+      // Self-heal expired FastPlay / HDFilmCehennemi signed manifest tokens before flagging as failed
+      if (refreshableToken) {
+        const sourcePage = parsedHdrs?.["X-FilmCehennemi-Page"] || row.source_website;
+        const embedUrl = parsedHdrs?.["X-FastPlay-Embed"];
+        if (sourcePage || embedUrl) {
+          try {
+            const [{ extractStaticPlayerStreams }, { selectBestFullHdStream }] = await Promise.all([
+              import("./turkish-media-crawler.server"),
+              import("./vod-quality.server"),
+            ]);
+            const targetPage = sourcePage || embedUrl;
+            const pageRes = await smartFetch(targetPage, {
+              timeoutMs: 7000,
+              kind: "document",
+              country: "TR",
+              attempts: 1,
+              extraHeaders: {
+                "User-Agent":
+                  parsedHdrs?.["User-Agent"] ||
+                  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+              },
+            });
+            if (pageRes.text && pageRes.status >= 200 && pageRes.status < 400) {
+              const extracted = await extractStaticPlayerStreams(pageRes.text, pageRes.finalUrl || targetPage);
+              const picked = await selectBestFullHdStream(
+                extracted.streams,
+                targetPage,
+                row.title || "",
+                extracted.extraHeadersByUrl
+              );
+              if (picked?.url && picked.val?.ok) {
+                const refreshedHdrs = picked.val.customHeaders || extracted.extraHeadersByUrl[picked.url] || parsedHdrs || {};
+                getRawDb().prepare(
+                  `UPDATE autonomous_streams
+                   SET stream_url = ?,
+                       custom_headers = ?,
+                       failure_count = 0,
+                       status = 'active',
+                       is_active = 1,
+                       quarantine_reason = NULL,
+                       quarantined_at = NULL,
+                       first_failed_at = NULL,
+                       quality_tier = CASE WHEN ? != 'unknown' THEN ? ELSE quality_tier END,
+                       resolution = CASE WHEN ? NOT IN ('unknown', 'auto') THEN ? ELSE resolution END,
+                       bitrate_kbps = COALESCE(?, bitrate_kbps),
+                       variants = ?,
+                       response_ms = ?,
+                       last_checked_at = ?,
+                       updated_at = ?
+                   WHERE id = ?`
+                ).run(
+                  picked.url,
+                  JSON.stringify(refreshedHdrs),
+                  picked.val.qualityTier,
+                  picked.val.qualityTier,
+                  picked.val.resolution,
+                  picked.val.resolution,
+                  picked.val.bitrateKbps ?? null,
+                  JSON.stringify(picked.val.variants || []),
+                  picked.val.responseMs ?? v.responseMs,
+                  now,
+                  now,
+                  row.id
+                );
+                if (row.status !== "active") summary.restored += 1;
+                return;
+              }
+            }
+          } catch {}
+        }
+      }
+
       let domain = "unknown";
       try {
         domain = new URL(row.stream_url).hostname;
@@ -1045,6 +1144,8 @@ export async function runHealthCheck(): Promise<HealthSummary> {
       failedItems.push({
         row,
         transientFailure: Boolean(v.transientFailure),
+        protectedVod,
+        refreshableToken,
         candidate: {
           id: row.id,
           title: row.title || "Bilinmeyen Yayın",
@@ -1054,6 +1155,10 @@ export async function runHealthCheck(): Promise<HealthSummary> {
           failureCount: (row.failure_count ?? 0) + 1,
           errorReason: v.errorReason || (v.status === 0 ? "Timeout veya bağlantı reddi" : `HTTP ${v.status}`),
           domain,
+          type: row.type || undefined,
+          qualityTier: row.quality_tier || undefined,
+          resolution: row.resolution || undefined,
+          hasRefreshableToken: refreshableToken,
         },
       });
     }
@@ -1063,31 +1168,51 @@ export async function runHealthCheck(): Promise<HealthSummary> {
     const aiMap = await classifyDeadStreamsWithAi(failedItems.map((f) => f.candidate));
     const now = new Date().toISOString();
 
-    for (const { row, candidate, transientFailure } of failedItems) {
+    for (const { row, candidate, transientFailure, protectedVod, refreshableToken } of failedItems) {
       const verdict = aiMap.get(row.id) || {
         classification: "supheli" as const,
         reason: candidate.errorReason,
         usedAi: false,
       };
       const nextFail = candidate.failureCount;
+      const isTemporaryHttp =
+        transientFailure ||
+        candidate.httpStatus === 0 ||
+        candidate.httpStatus === 403 ||
+        candidate.httpStatus === 408 ||
+        candidate.httpStatus === 429 ||
+        candidate.httpStatus >= 500;
 
-      if (verdict.classification === "saglam" && transientFailure && row.status === "active" && nextFail <= 1) {
-        summary.suspicious += 1;
-        getRawDb().prepare(
-          `UPDATE autonomous_streams
-           SET failure_count = ?, first_failed_at = COALESCE(first_failed_at, ?), last_checked_at = ?, updated_at = ?
-           WHERE id = ?`
-        ).run(nextFail, now, now, now, row.id);
-        continue;
-      }
-
+      // Working Link & 1080p/FHD Protection Shield:
+      // NEVER quarantine an active stream on a single failure or transient error.
       if (row.status === "active") {
+        const minFailsToQuarantine =
+          protectedVod || refreshableToken
+            ? isTemporaryHttp || verdict.classification !== "kesin_olu"
+              ? 4
+              : 3
+            : isTemporaryHttp || verdict.classification === "saglam"
+            ? 3
+            : 2;
+
+        if (nextFail < minFailsToQuarantine) {
+          summary.suspicious += 1;
+          getRawDb().prepare(
+            `UPDATE autonomous_streams
+             SET failure_count = ?, first_failed_at = COALESCE(first_failed_at, ?), last_checked_at = ?, updated_at = ?
+             WHERE id = ?`
+          ).run(nextFail, now, now, now, row.id);
+          continue;
+        }
+
         quarantineStream(row.id, verdict.reason);
+        getRawDb().prepare("UPDATE autonomous_streams SET failure_count = ? WHERE id = ?").run(nextFail, row.id);
         summary.quarantined += 1;
         continue;
       }
 
-      if (nextFail >= 3 && row.status === "quarantined") {
+      const minFailsToInactive = protectedVod || refreshableToken ? 6 : 3;
+      if (nextFail >= minFailsToInactive && row.status === "quarantined") {
         getRawDb().prepare(
           `UPDATE autonomous_streams
            SET failure_count = ?, status = 'inactive', is_active = 0, quarantine_reason = ?, last_checked_at = ?, updated_at = ?

@@ -28,3 +28,8 @@ rateLimit: 40 RPM (safe cap 38 RPM, min spacing 1500ms)
 - Otonom ajanlar, arka plan işçileri, konsorsiyum denetimi ve kalite yükseltme rutinleri **hiçbir `autonomous_streams` kaydını silemez**.
 - Engelli, ölü, yinelenen veya fragman şüphesi taşıyan kayıtlar yalnızca `status = 'quarantined'` veya `status = 'inactive'` (`is_active = 0`) olarak işaretlenir ve gerekçesiyle korunur.
 - Derin keşif görevi en güçlü canlı model olan **`nvidia/nemotron-3-ultra-550b-a55b`** (yedek: `moonshotai/kimi-k3.1-pro`, `qwen/qwen4-35b-a3b`) tarafından yürütülür.
+
+## 5. Çalışan Link & 1080p/FHD Öncelikli Koruma Talimatı (ZORUNLU)
+- **Çalışan, oynatılabilir hiçbir link — özellikle 1080p / FHD / 4K filmler ve diziler — tek seferlik veya geçici hatayla karantinaya/pasife atılamaz.**
+- Aktif akışlarda minimum ardışık hata eşiği: **1080p/FHD/4K VOD ve imzalı token yenilenebilir kaynaklarda (`fastplay.mom`, `hdfilmcehennemi`, `?verify=`) en az 4 hata (pasif için 6)**, diğer aktif akışlarda en az **2–3 ardışık hata**.
+- `fastplay.mom` / `hdfilmcehennemi` gibi kısa ömürlü `?verify=` token'ı kullanan filmlerde `HTTP 404` görüldüğünde doğrudan karantinaya atmak yerine önce kaynak sayfadan token yenilemesi denenir.

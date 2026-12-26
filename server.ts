@@ -43,9 +43,11 @@ import {
   handleConsoleVodWorker,
   handleConsoleVodOverview,
   handleConsoleVodStreams,
+  handleConsoleVodClassifyGenres,
   handleConsoleTriResolveStream,
   handleConsoleTriResolveBatch,
   handleConsolePassiveStreams,
+  handleConsoleQuarantineList,
   handleConsoleRevivePassiveStream,
   handleConsolePurgePassiveStreams,
   handleConsoleCreateMasterKey,
@@ -225,12 +227,14 @@ async function startServer() {
   app.get("/api/console/vod/streams", handleConsoleVodStreams);
   app.post("/api/console/vod/purge-shorts", handleConsolePurgeShortsAndTrailers);
   app.post("/api/console/vod/upgrade-hd", handleConsoleVodUpgradeHd);
+  app.post("/api/console/vod/classify-genres", handleConsoleVodClassifyGenres);
   app.get("/api/console/vod/cookies", handleConsoleVodCookiesGet);
   app.post("/api/console/vod/cookies", handleConsoleVodCookiesImport);
   app.delete("/api/console/vod/cookies", handleConsoleVodCookiesDelete);
   app.post("/api/console/ai/tri-resolve-stream", handleConsoleTriResolveStream);
   app.post("/api/console/ai/tri-resolve-batch", handleConsoleTriResolveBatch);
   app.get("/api/console/passive-streams", handleConsolePassiveStreams);
+  app.get("/api/console/quarantine", handleConsoleQuarantineList);
   app.post("/api/console/passive-streams/revive", handleConsoleRevivePassiveStream);
   app.post("/api/console/passive-streams/purge", handleConsolePurgePassiveStreams);
   app.post("/api/console/master-key/create", handleConsoleCreateMasterKey);
