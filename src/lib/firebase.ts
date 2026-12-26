@@ -29,7 +29,17 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-export const ADMIN_ALLOWLIST_EMAIL = "husehus92@gmail.com";
+export const ADMIN_ALLOWLIST_EMAIL = "tolgahanmeydan85@gmail.com";
+export const ADMIN_ALLOWLIST_EMAILS = [
+  "tolgahanmeydan85@gmail.com",
+  "husehus92@gmail.com",
+] as const;
+
+function isAllowlistedAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return (ADMIN_ALLOWLIST_EMAILS as readonly string[]).includes(normalized);
+}
 
 export enum OperationType {
   CREATE = "create",
@@ -183,7 +193,7 @@ function toMillis(ts: unknown): number {
 
 export async function checkIsFirebaseAdmin(user: User | null): Promise<boolean> {
   if (!user || !user.emailVerified) return false;
-  if (user.email?.toLowerCase() === ADMIN_ALLOWLIST_EMAIL) return true;
+  if (isAllowlistedAdminEmail(user.email)) return true;
   const uid = sanitizeFirestoreId(user.uid, "user");
   const path = `admins/${uid}`;
   try {
@@ -209,7 +219,7 @@ export async function ensureUserCloudProfiles(user: User): Promise<boolean> {
     userExists = publicSnap.exists();
     if (!userExists) {
       const displayName = (user.displayName || user.email.split("@")[0] || "Kullanıcı").trim().slice(0, 80);
-      const isBootstrapAdmin = user.email.toLowerCase() === ADMIN_ALLOWLIST_EMAIL;
+      const isBootstrapAdmin = isAllowlistedAdminEmail(user.email);
       const publicPayload: Record<string, unknown> = {
         uid,
         displayName,

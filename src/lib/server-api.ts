@@ -2185,6 +2185,228 @@ export async function handleVerifiedFeedChunks(req: Request, res: Response) {
   }
 }
 
+export async function handleSyncManifest(req: Request, res: Response) {
+  try {
+    const auth = await requireApiAccess(req);
+    if (!auth.allowed) {
+      res.status(auth.status).json({ ok: false, error: auth.message });
+      return;
+    }
+
+    const db = getRawDb();
+    const rows = db
+      .prepare(
+        `SELECT COALESCE(type, 'unknown') as type, status, COUNT(*) as c
+         FROM autonomous_streams
+         GROUP BY COALESCE(type, 'unknown'), status`
+      )
+      .all() as Array<{ type: string; status: string; c: number }>;
+
+    const counts = {
+      activeTotal: 0,
+      live_tv: 0,
+      movie: 0,
+      series: 0,
+      news: 0,
+      program: 0,
+      radio: 0,
+      quarantined: 0,
+      inactive: 0,
+    };
+
+    for (const r of rows) {
+      const n = Number(r.c || 0);
+      if (r.status === "active") {
+        counts.activeTotal += n;
+        if (r.type in counts) {
+          (counts as Record<string, number>)[r.type] += n;
+        }
+      } else if (r.status === "quarantined") {
+        counts.quarantined += n;
+      } else if (r.status === "inactive" || r.status === "dead") {
+        counts.inactive += n;
+      }
+    }
+
+    const latestRow = db
+      .prepare(`SELECT MAX(COALESCE(updated_at, created_at)) as latest FROM autonomous_streams`)
+      .get() as { latest?: string } | undefined;
+
+    const protocol = (req.headers["x-forwarded-proto"] as string)?.split(",")[0]?.trim() || req.protocol || "https";
+    const host = (req.headers["x-forwarded-host"] as string)?.split(",")[0]?.trim() || req.headers.host || "localhost:3000";
+    const origin = `${protocol}://${host}`;
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      schemaVersion: 1,
+      serverTime: new Date().toISOString(),
+      latestUpdatedAt: latestRow?.latest || null,
+      auth: {
+        supportedHeaders: ["Authorization: Bearer <API_KEY>", "X-API-Key: <API_KEY>"],
+        supportedQuery: "?key=<API_KEY>",
+      },
+      counts,
+      endpoints: {
+        manifest: `${origin}/api/public/v1/sync/manifest`,
+        fullSync: `${origin}/api/public/v1/sync?status=active&limit=250&offset=0`,
+        deltaSyncTemplate: `${origin}/api/public/v1/sync?status=all&updated_after={ISO_TIMESTAMP}&limit=250&offset=0`,
+        verifiedFeed: `${origin}/api/public/v1/verified-feed?page=1&limit=250`,
+        playlistM3u: `${origin}/api/public/v1/playlist.m3u?unlimited=true`,
+        epgXml: `${origin}/api/public/v1/epg.xml`,
+        streamProxyTemplate: `${origin}/api/public/v1/stream/{id}`,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Sync manifest oluşturulamadı" });
+  }
+}
+
+export async function handleSyncDelta(req: Request, res: Response) {
+  try {
+    const auth = await requireApiAccess(req);
+    if (!auth.allowed) {
+      res.status(auth.status).json({ ok: false, error: auth.message });
+      return;
+    }
+
+    const db = getRawDb();
+    const rawUpdatedAfter = String(req.query.updated_after || "").trim();
+    const updatedAfter = rawUpdatedAfter && !Number.isNaN(Date.parse(rawUpdatedAfter)) ? new Date(rawUpdatedAfter).toISOString() : "";
+    const statusParam = String(req.query.status || (updatedAfter ? "all" : "active")).trim().toLowerCase();
+    const typeParam = String(req.query.type || "all").trim().toLowerCase();
+    const limit = Math.min(500, Math.max(1, parseInt(String(req.query.limit || "250"), 10) || 250));
+    const offset = Math.max(0, parseInt(String(req.query.offset || "0"), 10) || 0);
+    const proxied = String(req.query.proxied || "1") !== "0";
+
+    const whereParts: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (statusParam === "active") {
+      whereParts.push("status = 'active' AND is_active = 1");
+    } else if (statusParam === "quarantined" || statusParam === "inactive") {
+      whereParts.push("status = ?");
+      params.push(statusParam);
+    }
+
+    if (typeParam && typeParam !== "all") {
+      whereParts.push("type = ?");
+      params.push(typeParam);
+    }
+
+    if (updatedAfter) {
+      whereParts.push("COALESCE(updated_at, created_at) > ?");
+      params.push(updatedAfter);
+    }
+
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) as c FROM autonomous_streams ${whereSql}`)
+      .get(...params) as { c?: number } | undefined;
+    const total = Number(totalRow?.c || 0);
+
+    const rows = db
+      .prepare(
+        `SELECT id, title, normalized_title, type, category, iptv_group, genres,
+                stream_url, poster_image_url, resolution, quality_tier, bitrate_kbps,
+                release_year, broadcaster, season_number, episode_number, audio_lang,
+                platform_brand, origin_scope, media_kind, geo_country, source,
+                source_website, failover_group, custom_headers, status, is_active,
+                failure_count, quarantine_reason, last_checked_at, created_at, updated_at
+         FROM autonomous_streams
+         ${whereSql}
+         ORDER BY COALESCE(updated_at, created_at) ASC, id ASC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset) as any[];
+
+    const protocol = (req.headers["x-forwarded-proto"] as string)?.split(",")[0]?.trim() || req.protocol || "https";
+    const host = (req.headers["x-forwarded-host"] as string)?.split(",")[0]?.trim() || req.headers.host || "localhost:3000";
+    const origin = `${protocol}://${host}`;
+
+    const hasMore = offset + rows.length < total;
+    const nextOffset = hasMore ? offset + rows.length : null;
+    const nextParams = new URLSearchParams();
+    nextParams.set("status", statusParam);
+    if (typeParam && typeParam !== "all") nextParams.set("type", typeParam);
+    if (updatedAfter) nextParams.set("updated_after", updatedAfter);
+    nextParams.set("limit", String(limit));
+    if (nextOffset !== null) nextParams.set("offset", String(nextOffset));
+    if (!proxied) nextParams.set("proxied", "0");
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      schemaVersion: 1,
+      serverTime: new Date().toISOString(),
+      mode: updatedAfter ? "delta" : "full",
+      status: statusParam,
+      type: typeParam,
+      updatedAfter: updatedAfter || null,
+      total,
+      limit,
+      offset,
+      returned: rows.length,
+      hasMore,
+      nextOffset,
+      nextUrl: hasMore ? `${origin}/api/public/v1/sync?${nextParams.toString()}` : null,
+      items: rows.map((row) => {
+        let customHeaders: Record<string, string> = {};
+        if (typeof row.custom_headers === "string" && row.custom_headers.trim()) {
+          try {
+            customHeaders = JSON.parse(row.custom_headers);
+          } catch {}
+        }
+        let genres: string[] = [];
+        if (typeof row.genres === "string" && row.genres.trim()) {
+          try {
+            const parsed = JSON.parse(row.genres);
+            if (Array.isArray(parsed)) genres = parsed.map(String);
+          } catch {
+            genres = row.genres.split(",").map((g: string) => g.trim()).filter(Boolean);
+          }
+        }
+        return {
+          id: row.id,
+          title: row.title,
+          normalized_title: row.normalized_title,
+          type: row.type,
+          category: row.category,
+          iptv_group: row.iptv_group,
+          genres,
+          stream_url: row.stream_url,
+          playback_url: proxied ? `${origin}/api/public/v1/stream/${encodeURIComponent(row.id)}` : row.stream_url,
+          poster_image_url: row.poster_image_url,
+          resolution: row.resolution,
+          quality_tier: row.quality_tier,
+          bitrate_kbps: row.bitrate_kbps,
+          release_year: row.release_year,
+          broadcaster: row.broadcaster,
+          season_number: row.season_number,
+          episode_number: row.episode_number,
+          audio_lang: row.audio_lang,
+          platform_brand: row.platform_brand,
+          origin_scope: row.origin_scope,
+          media_kind: row.media_kind,
+          geo_country: row.geo_country,
+          source: row.source,
+          source_website: row.source_website,
+          failover_group: row.failover_group,
+          custom_headers: customHeaders,
+          status: row.status,
+          is_active: Boolean(row.is_active),
+          failure_count: Number(row.failure_count || 0),
+          quarantine_reason: row.quarantine_reason || null,
+          last_checked_at: row.last_checked_at || null,
+          updated_at: row.updated_at || row.created_at || null,
+        };
+      }),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Sync verisi alınamadı" });
+  }
+}
+
 export function handleConsoleAutoResolveUnknowns(req: Request, res: Response) {
   try {
     const limit = Math.min(Number(req.body.limit) || 2500, 10000);

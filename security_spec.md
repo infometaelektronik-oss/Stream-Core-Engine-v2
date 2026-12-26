@@ -6,13 +6,13 @@
 3. **PII Isolation**: User email and private WhatsApp notification settings live strictly under `/users/{userId}/private/{profileId}` and are readable/writable only by `userId` (or verified admin), with `list` disabled for non-owners.
 4. **Master Gate & Ownership Continuity**: Subcollections (`/users/{userId}/private/*`, `/users/{userId}/playlists/*`, `/users/{userId}/favorites/*`) verify parent `/users/{userId}` exists (`exists(...)`) and `ownerId == request.auth.uid == userId` remains immutable on update.
 5. **Server Timestamps & Bounded Sizes**: Every `createdAt` equals `request.time` on create and stays immutable on update; every `updatedAt` equals `request.time`; every string has strict min/max lengths matching `firebase-blueprint.json`.
-6. **Admin Snapshots Isolation**: Only verified admins (`/admins/$(request.auth.uid)` or verified bootstrap email `husehus92@gmail.com`) may read, list, create, or delete `/system_snapshots/{snapshotId}` and `/admins/{adminId}`.
+6. **Admin Snapshots Isolation**: Only verified admins (`/admins/$(request.auth.uid)` or verified bootstrap emails `tolgahanmeydan85@gmail.com`, `husehus92@gmail.com`) may read, list, create, or delete `/system_snapshots/{snapshotId}` and `/admins/{adminId}`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Self-Role Escalation**: Unprivileged user creates `/users/{uid}` with `role: "admin"` -> **DENIED**.
 2. **Ghost / Shadow Field Injection**: User creates `/users/{uid}/favorites/{id}` with extra field `isVerified: true` -> **DENIED** (`keys().hasOnly(...)`).
 3. **Unverified Email Write**: Authenticated user with `email_verified: false` writes `/users/{uid}/playlists/{id}` -> **DENIED**.
-4. **Email Spoofing Admin Bypass**: Token has `email: "husehus92@gmail.com"` with `email_verified: false` attempting `/system_snapshots` write -> **DENIED**.
+4. **Email Spoofing Admin Bypass**: Token has `email: "tolgahanmeydan85@gmail.com"` or `"husehus92@gmail.com"` with `email_verified: false` attempting `/system_snapshots` write -> **DENIED**.
 5. **Cross-Tenant Ownership Spoof**: User A writes `/users/{uidA}/favorites/{id}` with `ownerId: uidB` -> **DENIED**.
 6. **PII Blanket Read**: User B calls `get` on `/users/{uidA}/private/info` -> **DENIED**.
 7. **Unbounded String / Denial of Wallet**: User sends 10KB `name` in `/users/{uid}/playlists/{id}` -> **DENIED**.

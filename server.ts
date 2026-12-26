@@ -12,6 +12,8 @@ import {
   handleUniversalCorsProxy,
   handleVerifiedFeed,
   handleVerifiedFeedChunks,
+  handleSyncManifest,
+  handleSyncDelta,
   handleHookDiscover,
   handleHookWorker,
   handleHookHealth,
@@ -152,6 +154,8 @@ async function startServer() {
   app.get("/api/public/v1/verified-feed", handleVerifiedFeed);
   app.get("/api/public/v1/verified-feed.m3u", handleVerifiedFeed);
   app.get("/api/public/v1/verified-feed/chunks", handleVerifiedFeedChunks);
+  app.get("/api/public/v1/sync/manifest", handleSyncManifest);
+  app.get("/api/public/v1/sync", handleSyncDelta);
 
   // ------------------------------------------------------------------
   // 1b. TV-Bro Autonomous Browser Sniffer & Proxy Routes (Lazy-loaded)
