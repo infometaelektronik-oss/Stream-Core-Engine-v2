@@ -110,11 +110,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
-  // Initialize local SQLite database and verify tables
-  console.log("[Core Stream Engine] Initializing local database...");
-  getRawDb();
-  console.log(`[Core Stream Engine] Local database ready (SQLite journal_mode=${getJournalMode()}).`);
-
   const app = express();
   app.set("trust proxy", true);
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -341,19 +336,38 @@ async function startServer() {
     });
   }
 
+  let scheduler: ReturnType<typeof startAutonomousScheduler> | null = null;
+  let shuttingDown = false;
+
   const httpServer = app.listen(PORT, "0.0.0.0", () => {
     console.log(`[Core Stream Engine] Server listening on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      if (shuttingDown) return;
+      try {
+        // Initialize local SQLite database and verify tables after port is bound
+        console.log("[Core Stream Engine] Initializing local database...");
+        getRawDb();
+        console.log(`[Core Stream Engine] Local database ready (SQLite journal_mode=${getJournalMode()}).`);
+      } catch (err) {
+        console.error("[Core Stream Engine] Database initialization error:", err);
+      }
+      if (shuttingDown) return;
+      try {
+        // 1.1: Start persistent autonomous scheduler (worker drain, VOD, pending verify, health, discovery, AI agent, EPG, DB backups)
+        scheduler = startAutonomousScheduler();
+      } catch (err) {
+        console.error("[Core Stream Engine] Autonomous scheduler start error:", err);
+      }
+    }, 250).unref();
   });
 
-  // 1.1: Start persistent autonomous scheduler (worker drain, VOD, pending verify, health, discovery, AI agent, EPG, DB backups)
-  const scheduler = startAutonomousScheduler();
-
-  let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[Core Stream Engine] Received ${signal}, draining active jobs for graceful shutdown...`);
-    await scheduler.stop(2500);
+    if (scheduler) {
+      await scheduler.stop(2500);
+    }
     closeRawDb();
     httpServer.close(() => {
       process.exit(0);
