@@ -842,7 +842,7 @@ export function startAutonomousScheduler(overrides: Partial<SchedulerIntervals> 
       const latestMs = existingBackups[0]?.createdAt ? Date.parse(existingBackups[0].createdAt) : 0;
       if (!latestMs || now - latestMs >= intervals.backupMs) {
         void runExclusive("backup", async () => {
-          const b = backupDatabase({ keep: 5 });
+          const b = backupDatabase({ keep: 1 });
           if (b.ok) {
             console.log(`[Scheduler:backup] Snapshot saved: ${b.file} (pruned ${b.pruned})`);
           }

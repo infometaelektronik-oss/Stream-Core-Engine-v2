@@ -154,7 +154,8 @@ export async function runDiscovery(opts: { manual?: boolean } = {}): Promise<Dis
         engine === "dizipal" ||
         engine === "official_tr" ||
         engine === "vod_portals" ||
-        engine === "cdn_scanner"
+        engine === "cdn_scanner" ||
+        engine === "world_live"
       ) {
         hits = await discoverFromPortal(engine, rawQuery);
       } else {

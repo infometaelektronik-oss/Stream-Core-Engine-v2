@@ -22,7 +22,12 @@ function RouteFallback() {
 
 function AppRouter() {
   const [currentPath, setCurrentPath] = useState<string>(() => {
-    return window.location.pathname || "/";
+    const p = window.location.pathname || "/";
+    if (p === "/console" || p === "/console/") {
+      window.history.replaceState({}, "", "/");
+      return "/";
+    }
+    return p;
   });
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(() => {
     return true;
@@ -30,15 +35,22 @@ function AppRouter() {
 
   useEffect(() => {
     const onPopState = () => {
-      setCurrentPath(window.location.pathname || "/");
+      const p = window.location.pathname || "/";
+      if (p === "/console" || p === "/console/") {
+        window.history.replaceState({}, "", "/");
+        setCurrentPath("/");
+        return;
+      }
+      setCurrentPath(p);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   const navigate = (path: string) => {
-    window.history.pushState({}, "", path);
-    setCurrentPath(path);
+    const nextPath = path === "/console" || path === "/console/" ? "/" : path;
+    window.history.pushState({}, "", nextPath);
+    setCurrentPath(nextPath);
     window.scrollTo(0, 0);
   };
 
@@ -50,25 +62,8 @@ function AppRouter() {
     );
   }
 
-  if (currentPath === "/console") {
-    if (!isAdminLoggedIn) {
-      return (
-        <Suspense fallback={<RouteFallback />}>
-          <AuthPage
-            onNavigate={navigate}
-            onLoginSuccess={() => setIsAdminLoggedIn(true)}
-          />
-        </Suspense>
-      );
-    }
-    return (
-      <Suspense fallback={<RouteFallback />}>
-        <ConsolePage
-          onNavigate={navigate}
-          onLogout={() => setIsAdminLoggedIn(false)}
-        />
-      </Suspense>
-    );
+  if (currentPath === "/landing") {
+    return <LandingPage onNavigate={navigate} />;
   }
 
   if (currentPath === "/auth") {
@@ -82,7 +77,25 @@ function AppRouter() {
     );
   }
 
-  return <LandingPage onNavigate={navigate} />;
+  if (!isAdminLoggedIn) {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <AuthPage
+          onNavigate={navigate}
+          onLoginSuccess={() => setIsAdminLoggedIn(true)}
+        />
+      </Suspense>
+    );
+  }
+
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <ConsolePage
+        onNavigate={navigate}
+        onLogout={() => setIsAdminLoggedIn(false)}
+      />
+    </Suspense>
+  );
 }
 
 export default function App() {

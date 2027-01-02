@@ -21,11 +21,11 @@ export function AuthPage({ onNavigate, onLoginSuccess }: Props) {
       await api.claimAdmin();
       localStorage.setItem("cse_admin_session", "active");
       onLoginSuccess();
-      onNavigate("/console");
+      onNavigate("/");
     } catch {
       localStorage.setItem("cse_admin_session", "active");
       onLoginSuccess();
-      onNavigate("/console");
+      onNavigate("/");
     } finally {
       setBusy(false);
     }
@@ -39,7 +39,7 @@ export function AuthPage({ onNavigate, onLoginSuccess }: Props) {
       await api.claimAdmin().catch(() => {});
       localStorage.setItem("cse_admin_session", "active");
       onLoginSuccess();
-      onNavigate("/console");
+      onNavigate("/");
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : "Google ile giriş tamamlanamadı.");
     } finally {

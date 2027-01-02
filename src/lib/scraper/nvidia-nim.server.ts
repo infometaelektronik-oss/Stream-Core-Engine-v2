@@ -246,9 +246,18 @@ export async function nvidiaNimChatText(opts: {
           tripNvidiaCooldown("NVIDIA NIM HTTP 429 (40/dk hız sınırı)", 65);
           return null;
         }
-        if (resp.status === 401 || resp.status === 403) {
-          tripNvidiaCooldown(`NVIDIA NIM HTTP ${resp.status} (API anahtarını kontrol edin)`, 600);
+        if (resp.status === 401) {
+          tripNvidiaCooldown("NVIDIA NIM HTTP 401 (API anahtarını kontrol edin)", 600);
           return null;
+        }
+        if (resp.status === 403) {
+          lastErrorReason = `NVIDIA NIM HTTP 403 (${candidateModel})`;
+          const isLastCandidate = candidateModel === candidateModels[candidateModels.length - 1];
+          if (isLastCandidate) {
+            tripNvidiaCooldown("NVIDIA NIM HTTP 403 (API anahtarını kontrol edin)", 300);
+            return null;
+          }
+          break;
         }
         if (resp.ok) {
           const payload = (await resp.json()) as {
@@ -465,6 +474,9 @@ export async function runNvidiaNimSmokeCheck(options?: { runChatProbe?: boolean 
     const probeModel =
       preferredOrder.find((id) => chatIds.includes(id)) || chatIds[0] || NVIDIA_PRIMARY_MODEL;
     const t0 = Date.now();
+    const fallbackProbeModels = preferredOrder
+      .filter((id) => id !== probeModel && chatIds.includes(id))
+      .slice(0, 3);
     const res = await nvidiaNimChatJson<{ ok?: boolean }>({
       model: probeModel,
       systemPrompt: "Yalnızca JSON döndür.",
@@ -472,7 +484,7 @@ export async function runNvidiaNimSmokeCheck(options?: { runChatProbe?: boolean 
       maxTokens: 128,
       timeoutMs: 12_000,
       maxRateWaitMs: 2500,
-      fallbackModels: [],
+      fallbackModels: fallbackProbeModels,
     });
     const latencyMs = Date.now() - t0;
     if (res && res.data && typeof res.data === "object") {

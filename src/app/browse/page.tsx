@@ -280,7 +280,7 @@ export default function BrowsePage() {
             </div>
 
             <a
-              href="/console"
+              href="/"
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs font-medium text-slate-300 border border-slate-700 transition-colors whitespace-nowrap"
             >
               <Terminal className="w-3.5 h-3.5 text-emerald-400" />

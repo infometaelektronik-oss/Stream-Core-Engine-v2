@@ -169,52 +169,57 @@ export function categorizeChannel(title: string, group?: string): string {
  * Direct channel resolver for streams that already have a direct stream URL
  * but had cryptic, GitHub, or 'Bilinmeyen' titles
  */
+const FOREIGN_URL_BRAND_GUARD_RE =
+  /(?:\.(?:in|pe|cl|ro|mk|es|ru|lk|pk|bd|id|gh|nl|hu|pl|gr|de|fr|it|br|mx|co|ec|cr|do|gt|ve|py|bo|nz|ar|au|ca|us|uk|cz|sk|at|ch|pt|bg|ua|vn|jp|kr|cn|tw|hk|th|my|ph|sg|za|ng|ke|eg|ma|tn|dz)(?:[/:?#]|$)|test_atv_(?:hungary|spirit|sk|cz|pl|hu)|hungary|postatv|mariatvcdn|amelbatv|streamhispanatv|sonarbanglatv|tangotv|ottlive|voxtvhd|al-zahratv|shockmedia|emisoras\.tv|tanitweb|lequipe|bucovinatv|alcarria|estrellatv|amritatv|darshanatv|harekrsnatv|kappatv|diyatv|dumatv|holatv|intermediatv|jalwatv|jayatv|karibenatv|margamarga|markatv|mastvgt|megatv|chadatv|atvijf|ghanatv|manatv|bild-und-ton|30a-tv|mjunoon|itworkscdn|tustreaming|egostreaming|innovatestream|nasatv\.com\.mk)/i;
+
 export function resolveDirectChannelFromUrl(url: string, currentTitle: string): { title: string; category: string } | null {
   const u = url.toLowerCase();
+  const isForeignUrl = FOREIGN_URL_BRAND_GUARD_RE.test(u);
+  const hasBrandToken = (pattern: RegExp) => !isForeignUrl && pattern.test(u);
 
-  // Known media CDN patterns
-  if (u.includes("trt1") || u.includes("trt_1")) return { title: "TRT 1 HD", category: "Ulusal" };
-  if (u.includes("trt2") || u.includes("trt_2")) return { title: "TRT 2 HD", category: "Kültür & Sanat" };
-  if (u.includes("trthaber")) return { title: "TRT Haber HD", category: "Haber" };
-  if (u.includes("trtspor2") || u.includes("trt_spor_2")) return { title: "TRT Spor Yıldız HD", category: "Spor" };
-  if (u.includes("trtspor") || u.includes("trt_spor")) return { title: "TRT Spor HD", category: "Spor" };
-  if (u.includes("trtbelgesel")) return { title: "TRT Belgesel HD", category: "Belgesel" };
-  if (u.includes("trtcocuk")) return { title: "TRT Çocuk HD", category: "Çocuk" };
-  if (u.includes("trtmuzik")) return { title: "TRT Müzik HD", category: "Müzik" };
-  if (u.includes("trtworld")) return { title: "TRT World HD", category: "Haber" };
-
-  if (u.includes("kanald") || u.includes("kanal_d")) return { title: "Kanal D HD", category: "Ulusal" };
-  if (u.includes("eurod")) return { title: "Euro D HD", category: "Ulusal" };
-  if (u.includes("teve2")) return { title: "teve2 HD", category: "Ulusal" };
-  if (u.includes("atv") && !u.includes("a2") && !u.includes("aspor")) return { title: "ATV HD", category: "Ulusal" };
-  if (u.includes("a2tv") || u.includes("a2_tv")) return { title: "A2 HD", category: "Dizi" };
-  if (u.includes("aspor")) return { title: "A Spor HD", category: "Spor" };
-  if (u.includes("ahaber")) return { title: "A Haber HD", category: "Haber" };
-  if (u.includes("startv") || u.includes("star_tv")) return { title: "Star TV HD", category: "Ulusal" };
-  if (u.includes("showtv") || u.includes("show_tv")) return { title: "Show TV HD", category: "Ulusal" };
-  if (u.includes("tv8_5") || u.includes("tv8-5") || u.includes("tv8bucuk")) return { title: "TV8.5 HD", category: "Spor & Eğlence" };
-  if (u.includes("tv8") || u.includes("tv_8")) return { title: "TV8 HD", category: "Ulusal" };
-  if (u.includes("nowtv") || u.includes("now_tv") || u.includes("/now.m3u8")) return { title: "NOW TV HD", category: "Ulusal" };
-  if (u.includes("kanal7") || u.includes("kanal_7")) return { title: "Kanal 7 HD", category: "Ulusal" };
-  if (u.includes("beyaztv")) return { title: "Beyaz TV HD", category: "Ulusal" };
-  if (u.includes("tv24") || u.includes("/tv24/")) return { title: "24 TV HD", category: "Haber" };
-  if (u.includes("tv100") || u.includes("/tv100/")) return { title: "tv100 HD", category: "Haber" };
-  if (u.includes("ntv") || u.includes("/ntv/")) return { title: "NTV HD", category: "Haber" };
-  if (u.includes("haberturk")) return { title: "Habertürk TV HD", category: "Haber" };
-  if (u.includes("cnnturk")) return { title: "CNN TÜRK HD", category: "Haber" };
-  if (u.includes("haberglobal")) return { title: "Haber Global HD", category: "Haber" };
-  if (u.includes("sozcutv") || u.includes("szctv")) return { title: "Sözcü TV HD", category: "Haber" };
-  if (u.includes("halktv")) return { title: "Halk TV HD", category: "Haber" };
-  if (u.includes("tele1")) return { title: "Tele1 HD", category: "Haber" };
-  if (u.includes("minikago")) return { title: "Minika GO HD", category: "Çocuk" };
-  if (u.includes("minikacocuk")) return { title: "Minika Çocuk HD", category: "Çocuk" };
-  if (u.includes("aksutv")) return { title: "Aksu TV HD", category: "Yerel" };
-  if (u.includes("finansturk")) return { title: "Finans Türk HD", category: "Haber" };
-  if (u.includes("slowkaradeniz")) return { title: "Slow Karadeniz TV HD", category: "Müzik" };
-  if (u.includes("tivibuspor") || u.includes("tivibu_spor")) return { title: "Tivibu Spor HD", category: "Spor" };
-  if (u.includes("beinsportshaber") || u.includes("bein_sports_haber")) return { title: "beIN SPORTS Haber HD", category: "Spor" };
-  if (u.includes("dmax")) return { title: "DMAX HD", category: "Belgesel" };
-  if (u.includes("tlc")) return { title: "TLC HD", category: "Belgesel" };
-
+  // Known media CDN patterns (strict token boundaries prevent "...aTV" -> ATV HD hijacking)
+  if (hasBrandToken(/(?:^|[/._-])trt[_-]?1(?:$|[/._-])/)) return { title: "TRT 1 HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])trt[_-]?2(?:$|[/._-])/)) return { title: "TRT 2 HD", category: "Kültür & Sanat" };
+  if (hasBrandToken(/trt[_-]?haber/)) return { title: "TRT Haber HD", category: "Haber" };
+  if (hasBrandToken(/trt[_-]?spor[_-]?2/)) return { title: "TRT Spor Yıldız HD", category: "Spor" };
+  if (hasBrandToken(/trt[_-]?spor/)) return { title: "TRT Spor HD", category: "Spor" };
+  if (hasBrandToken(/trt[_-]?belgesel/)) return { title: "TRT Belgesel HD", category: "Belgesel" };
+  if (hasBrandToken(/trt[_-]?cocuk/)) return { title: "TRT Çocuk HD", category: "Çocuk" };
+  if (hasBrandToken(/trt[_-]?muzik/)) return { title: "TRT Müzik HD", category: "Müzik" };
+  if (hasBrandToken(/trt[_-]?world/)) return { title: "TRT World HD", category: "Haber" };
+  if (hasBrandToken(/(?:^|[/._-])kanal[_-]?d(?:$|[/._-])/)) return { title: "Kanal D HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])euro[_-]?d(?:$|[/._-])/)) return { title: "Euro D HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])teve[_-]?2(?:$|[/._-])/)) return { title: "teve2 HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])atv(?:$|[/._-])/) && !u.includes("a2") && !u.includes("aspor") && !u.includes("ahaber") && !u.includes("apara")) {
+    return { title: "ATV HD", category: "Ulusal" };
+  }
+  if (hasBrandToken(/(?:^|[/._-])a2[_-]?tv(?:$|[/._-])/)) return { title: "A2 HD", category: "Dizi" };
+  if (hasBrandToken(/(?:^|[/._-])a[_-]?spor(?:$|[/._-])/)) return { title: "A Spor HD", category: "Spor" };
+  if (hasBrandToken(/(?:^|[/._-])a[_-]?haber(?:$|[/._-])/)) return { title: "A Haber HD", category: "Haber" };
+  if (hasBrandToken(/(?:^|[/._-])star[_-]?tv(?:$|[/._-])/)) return { title: "Star TV HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])show[_-]?tv(?:$|[/._-])/)) return { title: "Show TV HD", category: "Ulusal" };
+  if (hasBrandToken(/tv8[._-]?5|tv8bucuk/)) return { title: "TV8.5 HD", category: "Spor & Eğlence" };
+  if (hasBrandToken(/(?:^|[/._-])tv[_-]?8(?:$|[/._-])/)) return { title: "TV8 HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])now[_-]?tv(?:$|[/._-])|\/now\.m3u8/)) return { title: "NOW TV HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])kanal[_-]?7(?:$|[/._-])/)) return { title: "Kanal 7 HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])beyaz[_-]?tv(?:$|[/._-])/)) return { title: "Beyaz TV HD", category: "Ulusal" };
+  if (hasBrandToken(/(?:^|[/._-])tv[_-]?24(?:$|[/._-])/)) return { title: "24 TV HD", category: "Haber" };
+  if (hasBrandToken(/(?:^|[/._-])tv[_-]?100(?:$|[/._-])/)) return { title: "tv100 HD", category: "Haber" };
+  if (hasBrandToken(/(?:^|[/._-])ntv(?:$|[/._-])/)) return { title: "NTV HD", category: "Haber" };
+  if (hasBrandToken(/haberturk/)) return { title: "Habertürk TV HD", category: "Haber" };
+  if (hasBrandToken(/cnnturk|cnn_turk/)) return { title: "CNN TÜRK HD", category: "Haber" };
+  if (hasBrandToken(/haberglobal/)) return { title: "Haber Global HD", category: "Haber" };
+  if (hasBrandToken(/sozcutv|szctv/)) return { title: "Sözcü TV HD", category: "Haber" };
+  if (hasBrandToken(/halktv|halk_tv/)) return { title: "Halk TV HD", category: "Haber" };
+  if (hasBrandToken(/(?:^|[/._-])tele[_-]?1(?:$|[/._-])/)) return { title: "Tele1 HD", category: "Haber" };
+  if (hasBrandToken(/minikago/)) return { title: "Minika GO HD", category: "Çocuk" };
+  if (hasBrandToken(/minikacocuk/)) return { title: "Minika Çocuk HD", category: "Çocuk" };
+  if (hasBrandToken(/aksutv/)) return { title: "Aksu TV HD", category: "Yerel" };
+  if (hasBrandToken(/finansturk/)) return { title: "Finans Türk HD", category: "Haber" };
+  if (hasBrandToken(/slowkaradeniz/)) return { title: "Slow Karadeniz TV HD", category: "Müzik" };
+  if (hasBrandToken(/tivibuspor|tivibu_spor/)) return { title: "Tivibu Spor HD", category: "Spor" };
+  if (hasBrandToken(/beinsportshaber|bein_sports_haber/)) return { title: "beIN SPORTS Haber HD", category: "Spor" };
+  if (hasBrandToken(/(?:^|[/._-])dmax(?:$|[/._-])/)) return { title: "DMAX HD", category: "Belgesel" };
+  if (hasBrandToken(/(?:^|[/._-])tlc(?:$|[/._-])/)) return { title: "TLC HD", category: "Belgesel" };
   return null;
 }

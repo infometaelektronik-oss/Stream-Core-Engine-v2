@@ -23,6 +23,8 @@ import {
   handleConsoleClaimAdmin,
   handleConsoleOverview,
   handleConsoleStreams,
+  handleConsoleForeignChannels,
+  handleConsoleDiscoverForeignChannels,
   handleConsoleUpdateStream,
   handleConsoleQuarantineStream,
   handleConsoleRestoreQuarantineStream,
@@ -118,6 +120,24 @@ async function startServer() {
   app.use(express.urlencoded({ extended: true }));
   app.use(handleCors);
 
+  // Strip accidental /console prefix appended by IPTV players (e.g. TG Nexona TV)
+  app.use((req, res, next) => {
+    const rawUrl = req.url || "";
+    const strippedMatch = rawUrl.match(/^\/console(\/(?:api|playlist(?:\.m3u)?|epg(?:\.xml)?|verified-feed|streams)(?:[/?#].*)?)$/i);
+    if (strippedMatch) {
+      req.url = strippedMatch[1];
+      next();
+      return;
+    }
+    if (req.method === "GET" && (req.path === "/console" || req.path === "/console/")) {
+      const qsIndex = rawUrl.indexOf("?");
+      const qs = qsIndex >= 0 ? rawUrl.slice(qsIndex) : "";
+      res.redirect(302, `/${qs}`);
+      return;
+    }
+    next();
+  });
+
   // ------------------------------------------------------------------
   // 1. Public IPTV & API v1 Routes (+ Aliases for external players)
   // ------------------------------------------------------------------
@@ -202,6 +222,8 @@ async function startServer() {
   app.get("/api/console/claim-admin", handleConsoleClaimAdmin);
   app.get("/api/console/overview", handleConsoleOverview);
   app.get("/api/console/streams", handleConsoleStreams);
+  app.get("/api/console/foreign-channels", handleConsoleForeignChannels);
+  app.post("/api/console/foreign-channels/discover", handleConsoleDiscoverForeignChannels);
   app.post("/api/console/streams/update", handleConsoleUpdateStream);
   app.post("/api/console/streams/quarantine", handleConsoleQuarantineStream);
   app.post("/api/console/streams/restore-quarantine", handleConsoleRestoreQuarantineStream);

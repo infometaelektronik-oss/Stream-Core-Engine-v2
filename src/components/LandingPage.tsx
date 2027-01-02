@@ -113,7 +113,7 @@ export function LandingPage({ onNavigate }: Props) {
           {/* Zone 3: Primary Action */}
           <div className="flex items-center gap-3 shrink-0">
             <button
-              onClick={() => onNavigate("/console")}
+              onClick={() => onNavigate("/")}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-emerald-400 hover:bg-emerald-300 rounded-lg shadow-sm transition-all whitespace-nowrap active:scale-[0.98]"
             >
               Konsola Gir <ArrowRight className="w-3.5 h-3.5" />
@@ -149,7 +149,7 @@ export function LandingPage({ onNavigate }: Props) {
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3 sm:gap-4">
               <button
                 type="button"
-                onClick={() => onNavigate("/console")}
+                onClick={() => onNavigate("/")}
                 className="inline-flex items-center gap-2.5 rounded-xl bg-emerald-400 px-7 py-3.5 font-bold text-slate-950 shadow-lg shadow-emerald-500/20 transition-all hover:bg-emerald-300 hover:shadow-emerald-500/30 active:scale-[0.98]"
               >
                 Konsola Gir <ArrowRight className="w-4 h-4" />

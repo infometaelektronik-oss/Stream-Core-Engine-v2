@@ -52,7 +52,7 @@ import {
 } from "./scraper/nlp.server";
 import { runNvidiaNimSmokeCheck } from "./scraper/nvidia-nim.server";
 import { getSmartStreamHeaders } from "./scraper/smart-referrer";
-import { computeSpgXSpHeader } from "./scraper/regex.server";
+import { computeSpgXSpHeader, isShortOrClipStream } from "./scraper/regex.server";
 import {
   runTurkishMediaCrawler,
   runVodWorker,
@@ -82,6 +82,13 @@ import {
 import { backfillMissingVodPosters, resolveAllMissingVodPosters } from "./scraper/poster-resolver.server";
 import { classifyMovieGenres, getMovieGenreCounts } from "./scraper/movie-genre-classifier.server";
 import { groupLiveChannelBackups } from "./live-channel-grouping";
+import {
+  FOREIGN_LIVE_SQL_CONDITION,
+  getCountryMeta,
+  normalizeGeoCountryCode,
+  normalizeForeignGenre,
+} from "./foreign-channels";
+import { discoverFromPortal } from "./scraper/discovery.server";
 import {
   getActiveSchedulerStatus,
   updateAutonomousVodConfig,
@@ -178,7 +185,55 @@ export function isApiKeyRequired(): boolean {
   return process.env.REQUIRE_API_KEY === "true";
 }
 
+function matchesEnvApiKey(providedKey: string): boolean {
+  const configured = (process.env.CORE_ENGINE_API_KEY || "").trim();
+  const provided = (providedKey || "").trim();
+  if (!configured || !provided) return false;
+  const a = Buffer.from(configured, "utf8");
+  const b = Buffer.from(provided, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function extractRequestApiKey(req: Request): string {
+  const headerKey = (req.headers?.["x-api-key"] as string) || "";
+  if (headerKey.trim()) return headerKey.trim();
+  const authHeader = (req.headers?.["authorization"] as string) || "";
+  if (/^Bearer\s+/i.test(authHeader)) return authHeader.replace(/^Bearer\s+/i, "").trim();
+  const queryKey = typeof req.query?.key === "string" ? req.query.key : "";
+  return queryKey.trim();
+}
+
+function pipeWebStreamSafely(body: ReadableStream<Uint8Array>, req: Request, res: Response) {
+  const nodeStream = Readable.fromWeb(body as any);
+  const cleanup = () => {
+    try {
+      nodeStream.destroy();
+    } catch {}
+  };
+  req.once("close", cleanup);
+  nodeStream.on("error", () => {
+    cleanup();
+    if (!res.headersSent) {
+      res.status(502).end();
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+  nodeStream.pipe(res);
+}
+
 export async function requireApiAccess(req: Request): Promise<{ allowed: boolean; ok: boolean; status: number; message: string; client?: any }> {
+  const providedKey = extractRequestApiKey(req);
+  if (providedKey && matchesEnvApiKey(providedKey)) {
+    return {
+      allowed: true,
+      ok: true,
+      status: 200,
+      message: "OK",
+      client: { id: "env_core_engine_key", name: "CORE_ENGINE_API_KEY (Env)", rate_limit_per_min: 999999 },
+    };
+  }
   const host = (req.headers?.host as string) || "127.0.0.1:3000";
   const urlPath = req.originalUrl || req.url || "/";
   const fakeReq = new Request(`http://${host}${urlPath}`, {
@@ -259,16 +314,21 @@ export async function handlePlaylistM3u(req: Request, res: Response) {
       params.push(quality.toUpperCase());
     }
 
-    // Strictly filter out short videos, trailers, recaps, and teasers (Uzun metraj & tam bölüm kuralı)
+    // Strictly filter out short videos, vertical/social clips, trailers, recaps, and teasers
     sql += ` AND NOT (
       lower(title) LIKE '%fragman%' OR lower(title) LIKE '%özet%' OR lower(title) LIKE '%ozet%'
       OR lower(title) LIKE '%kısa%' OR lower(title) LIKE '%kisa%' OR lower(title) LIKE '%kesit%'
       OR lower(title) LIKE '%tanıtım%' OR lower(title) LIKE '%tanitim%' OR lower(title) LIKE '%teaser%'
       OR lower(title) LIKE '%trailer%' OR lower(title) LIKE '%short%' OR lower(title) LIKE '%klip%'
       OR lower(title) LIKE '%önizleme%' OR lower(title) LIKE '%promo%' OR lower(title) LIKE '%sahne%'
+      OR lower(title) LIKE '%dikey%' OR lower(title) LIKE '%vertical%' OR lower(title) LIKE '%#reels%'
       OR lower(stream_url) LIKE '%fragman%' OR lower(stream_url) LIKE '%short%' OR lower(stream_url) LIKE '%kisa%'
       OR lower(stream_url) LIKE '%preview%' OR lower(stream_url) LIKE '%trailer%' OR lower(stream_url) LIKE '%teaser%'
       OR lower(stream_url) LIKE '%ozet%' OR lower(stream_url) LIKE '%promo%' OR lower(stream_url) LIKE '%tntkisa%'
+      OR lower(stream_url) LIKE '%tiktok%' OR lower(stream_url) LIKE '%/reel%' OR lower(stream_url) LIKE '%fts_clip%'
+      OR lower(stream_url) LIKE '%static-clips.fox.com%' OR lower(stream_url) LIKE '%amplify_video%'
+      OR lower(stream_url) LIKE '%vertical%' OR lower(stream_url) LIKE '%portrait%'
+      OR lower(stream_url) LIKE '%720x1280%' OR lower(stream_url) LIKE '%608x1080%' OR lower(stream_url) LIKE '%1080x1920%'
     )`;
 
     const maxLimit = isUnlimited ? 50000 : 5000;
@@ -663,12 +723,14 @@ export async function handleUniversalCorsProxy(req: Request, res: Response) {
     }
 
     if (upstreamBody) {
-      Readable.fromWeb(upstreamBody as any).pipe(res);
+      pipeWebStreamSafely(upstreamBody as any, req, res);
     } else {
       res.send(Buffer.from(upstreamArrayBuffer ?? new ArrayBuffer(0)));
     }
   } catch (err: any) {
-    res.status(502).json({ error: `Universal CORS proxy fetch failed: ${err.message}` });
+    if (!res.headersSent) {
+      res.status(502).json({ error: `Universal CORS proxy fetch failed: ${err.message}` });
+    }
   }
 }
 
@@ -689,135 +751,213 @@ export async function handleStreamProxy(req: Request, res: Response) {
     return;
   }
 
-  const { id } = req.params;
-  const db = getRawDb();
+  let row: any = null;
+  try {
+    const { id } = req.params;
+    const db = getRawDb();
 
-  const row = db.prepare(`SELECT id, title, type, category, stream_url, custom_headers, failover_group, source_website, geo_country FROM autonomous_streams WHERE id = ?`).get(id) as any;
-  if (!row) {
-    res.status(404).json({ error: "Stream not found" });
-    return;
-  }
-
-  const protocol = req.headers["x-forwarded-proto"]
-    ? (req.headers["x-forwarded-proto"] as string).split(",")[0].trim()
-    : (req.protocol || "http");
-  const host = req.get("x-forwarded-host") || req.get("host") || "localhost:3000";
-  const origin = `${protocol}://${host}`;
-
-  const headers = typeof row.custom_headers === "string" ? JSON.parse(row.custom_headers || "{}") : (row.custom_headers || {});
-  const override = req.query.u as string | undefined;
-  const apiKey = (req.headers["x-api-key"] as string) || (req.query.key as string) || "";
-
-  const candidates: string[] = [];
-  if (override) {
-    try {
-      candidates.push(new URL(override, row.stream_url).toString());
-    } catch {
-      // ignore
+    row = db
+      .prepare(
+        `SELECT id, title, type, category, stream_url, custom_headers, failover_group, source_website, geo_country, failure_count, quality_tier, resolution
+         FROM autonomous_streams WHERE id = ?`
+      )
+      .get(id) as any;
+    if (!row) {
+      res.status(404).json({ error: "Stream not found" });
+      return;
     }
-  } else {
-    const mirrorPool: Array<{ url: string; score: number; isPrimary: number; responseMs: number; checkedAt: string }> = [
-      {
-        url: row.stream_url,
-        score: getDomainScore(extractDomainHost(row.stream_url)),
-        isPrimary: 1,
-        responseMs: 0,
-        checkedAt: "",
-      },
-    ];
-    if (row.failover_group) {
-      const mirrors = db.prepare(`
-        SELECT stream_url, last_checked_at, response_ms
-        FROM autonomous_streams
-        WHERE failover_group = ? AND status = 'active' AND id != ?
-        LIMIT 16
-      `).all(row.failover_group, row.id) as Array<{ stream_url: string; last_checked_at?: string; response_ms?: number }>;
-      for (const m of mirrors) {
-        mirrorPool.push({
-          url: m.stream_url,
-          score: getDomainScore(extractDomainHost(m.stream_url)),
-          isPrimary: 0,
-          responseMs: m.response_ms ?? 9999,
-          checkedAt: m.last_checked_at || "",
-        });
-      }
-    }
-    mirrorPool.sort(
-      (a, b) =>
-        b.score - a.score ||
-        b.isPrimary - a.isPrimary ||
-        a.responseMs - b.responseMs ||
-        b.checkedAt.localeCompare(a.checkedAt)
-    );
-    const seenUrls = new Set<string>();
-    for (const entry of mirrorPool) {
-      if (entry.url && !seenUrls.has(entry.url) && candidates.length < 7) {
-        seenUrls.add(entry.url);
-        candidates.push(entry.url);
-      }
-    }
-  }
 
-  // Prepend origin so that all external IPTV players (TiviMate, VLC, Smart IPTV) receive 100% valid, absolute URLs!
-  const base = `${origin}/api/public/v1/stream/${row.id}?key=${encodeURIComponent(apiKey)}&u=`;
+    const protocol = req.headers["x-forwarded-proto"]
+      ? (req.headers["x-forwarded-proto"] as string).split(",")[0].trim()
+      : req.protocol || "http";
+    const host = (req.get("x-forwarded-host") || req.get("host") || "localhost:3000").split(",")[0].trim();
+    const origin = `${protocol}://${host}`;
 
-  const buildOutgoingStreamHeaders = (targetUrl: string, baseHeaders: Record<string, string>, isManifestReq: boolean) => {
-    const out = getSmartStreamHeaders(targetUrl, baseHeaders.Referer || row.source_website, baseHeaders);
-    if (!out.Cookie && !out.cookie) {
-      const vaultCookie = getCookieHeaderForUrl(targetUrl);
-      if (vaultCookie) out.Cookie = vaultCookie;
-    }
-    const seed = baseHeaders["X-Sp-Seed"] || baseHeaders["x-sp-seed"];
-    if (isManifestReq && seed && seed.includes("|")) {
-      const [sp] = seed.split("|");
-      if (sp) {
-        out["X-Sp"] = computeSpgXSpHeader(sp, Math.floor(Date.now() / 1000));
-      }
-    } else if (!isManifestReq) {
-      delete out["X-Sp"];
-      delete out["x-sp"];
-    }
-    delete out["X-Sp-Seed"];
-    delete out["x-sp-seed"];
-    delete out["X-FastPlay-Embed"];
-    delete out["x-fastplay-embed"];
-    delete out["X-FilmCehennemi-Page"];
-    delete out["x-filmcehennemi-page"];
-    return out;
-  };
-
-  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
-    const target = candidates[cIdx];
-    const isSubtitleChunk =
-      !!override && (/\.(vtt|webvtt|srt)(\?|$)/i.test(override) || /\/sub~[a-z]+(\?|$)/i.test(override));
-    const isBinaryChunk =
-      !!override && (/\.(ts|m4s|mp4|aac|mp3|mkv|key)(\?|$)/i.test(override) || /\/seg_\d+\.png(\?|$)/i.test(override));
-    const isManifestReq = !isBinaryChunk;
-    const streamHeaders = buildOutgoingStreamHeaders(target, headers, isManifestReq);
-
-    // Fast path: direct streaming of WebVTT / SRT subtitle tracks with timestamp sync
-    if (isSubtitleChunk) {
+    let headers: Record<string, string> = {};
+    if (typeof row.custom_headers === "string") {
       try {
-        const fetchHeaders: Record<string, string> = { ...streamHeaders };
-        const upstream = await fetch(target, {
-          method: "GET",
-          headers: fetchHeaders,
-          redirect: "follow",
-        });
-        if (upstream.status >= 400) continue;
-        res.status(upstream.status);
-        res.setHeader("Content-Type", target.includes(".srt") ? "text/plain; charset=utf-8" : "text/vtt; charset=utf-8");
-        res.setHeader("Cache-Control", "public, max-age=3600");
-        const vttText = await upstream.text();
-        res.send(vttText);
-        return;
+        const parsed = JSON.parse(row.custom_headers || "{}");
+        if (parsed && typeof parsed === "object") headers = parsed;
       } catch {
-        continue;
+        headers = {};
+      }
+    } else if (row.custom_headers && typeof row.custom_headers === "object") {
+      headers = row.custom_headers;
+    }
+
+    const override = typeof req.query.u === "string" && req.query.u.trim() ? req.query.u.trim() : undefined;
+    const apiKey = extractRequestApiKey(req);
+
+    const candidates: string[] = [];
+    if (override) {
+      try {
+        candidates.push(new URL(override, row.stream_url).toString());
+      } catch {
+        // ignore invalid override
+      }
+    } else {
+      const mirrorPool: Array<{ url: string; score: number; isPrimary: number; responseMs: number; checkedAt: string }> = [
+        {
+          url: row.stream_url,
+          score: getDomainScore(extractDomainHost(row.stream_url)),
+          isPrimary: 1,
+          responseMs: 0,
+          checkedAt: "",
+        },
+      ];
+      if (row.failover_group) {
+        const mirrors = db
+          .prepare(
+            `SELECT stream_url, last_checked_at, response_ms
+             FROM autonomous_streams
+             WHERE failover_group = ? AND status = 'active' AND id != ?
+             LIMIT 10`
+          )
+          .all(row.failover_group, row.id) as Array<{ stream_url: string; last_checked_at?: string; response_ms?: number }>;
+        for (const m of mirrors) {
+          mirrorPool.push({
+            url: m.stream_url,
+            score: getDomainScore(extractDomainHost(m.stream_url)),
+            isPrimary: 0,
+            responseMs: m.response_ms ?? 9999,
+            checkedAt: m.last_checked_at || "",
+          });
+        }
+      }
+      mirrorPool.sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.isPrimary - a.isPrimary ||
+          a.responseMs - b.responseMs ||
+          b.checkedAt.localeCompare(a.checkedAt)
+      );
+      const seenUrls = new Set<string>();
+      for (const entry of mirrorPool) {
+        if (entry.url && !seenUrls.has(entry.url) && candidates.length < 3) {
+          seenUrls.add(entry.url);
+          candidates.push(entry.url);
+        }
       }
     }
 
-    // Fast path: direct streaming of binary video chunks (.ts, .m4s, disguised .png segments, etc.)
-    if (isBinaryChunk) {
+    // Prepend origin so external IPTV players (TiviMate, VLC, TG Nexora TV) receive valid absolute URLs
+    const base = apiKey
+      ? `${origin}/api/public/v1/stream/${encodeURIComponent(row.id)}?key=${encodeURIComponent(apiKey)}&u=`
+      : `${origin}/api/public/v1/stream/${encodeURIComponent(row.id)}?u=`;
+
+    const buildOutgoingStreamHeaders = (targetUrl: string, baseHeaders: Record<string, string>, isManifestReq: boolean) => {
+      const out = getSmartStreamHeaders(targetUrl, baseHeaders.Referer || row.source_website, baseHeaders);
+      if (!out.Cookie && !out.cookie) {
+        const vaultCookie = getCookieHeaderForUrl(targetUrl);
+        if (vaultCookie) out.Cookie = vaultCookie;
+      }
+      const seed = baseHeaders["X-Sp-Seed"] || baseHeaders["x-sp-seed"];
+      if (isManifestReq && seed && seed.includes("|")) {
+        const [sp] = seed.split("|");
+        if (sp) {
+          out["X-Sp"] = computeSpgXSpHeader(sp, Math.floor(Date.now() / 1000));
+        }
+      } else if (!isManifestReq) {
+        delete out["X-Sp"];
+        delete out["x-sp"];
+      }
+      delete out["X-Sp-Seed"];
+      delete out["x-sp-seed"];
+      delete out["X-FastPlay-Embed"];
+      delete out["x-fastplay-embed"];
+      delete out["X-FilmCehennemi-Page"];
+      delete out["x-filmcehennemi-page"];
+      return out;
+    };
+
+    const proxyDeadlineMs = Date.now() + 20_000;
+
+    for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+      if (res.writableEnded || req.destroyed || Date.now() > proxyDeadlineMs) break;
+      const target = candidates[cIdx];
+      const remainingMs = Math.max(2500, proxyDeadlineMs - Date.now());
+      const isSubtitleChunk =
+        !!override && (/\.(vtt|webvtt|srt)(\?|$)/i.test(override) || /\/sub~[a-z]+(\?|$)/i.test(override));
+      const isBinaryChunk =
+        !!override &&
+        (/\.(ts|m4s|mp4|aac|mp3|mkv|key)(\?|$)/i.test(override) ||
+          /\/seg_\d+\.png(\?|$)/i.test(override) ||
+          /\/process\/[A-Za-z0-9+/=_-]{16,}/i.test(override));
+      const isManifestReq = !isBinaryChunk;
+      const streamHeaders = buildOutgoingStreamHeaders(target, headers, isManifestReq);
+
+      // Fast path: direct streaming of WebVTT / SRT subtitle tracks with timeout
+      if (isSubtitleChunk) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), Math.min(8000, remainingMs));
+        try {
+          const upstream = await fetch(target, {
+            method: "GET",
+            headers: { ...streamHeaders },
+            redirect: "follow",
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (upstream.status >= 400) continue;
+          res.status(upstream.status);
+          res.setHeader("Content-Type", target.includes(".srt") ? "text/plain; charset=utf-8" : "text/vtt; charset=utf-8");
+          res.setHeader("Cache-Control", "public, max-age=3600");
+          const vttText = await upstream.text();
+          res.send(vttText);
+          return;
+        } catch {
+          clearTimeout(timer);
+          continue;
+        }
+      }
+
+      // Fast path: direct streaming of binary video chunks (.ts, .m4s, disguised .png, /process/ segments)
+      if (isBinaryChunk) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), Math.min(10000, remainingMs));
+        try {
+          const fetchHeaders: Record<string, string> = { ...streamHeaders };
+          if (req.headers.range) fetchHeaders["Range"] = req.headers.range as string;
+
+          const upstream = await fetch(target, {
+            method: req.method === "HEAD" ? "HEAD" : "GET",
+            headers: fetchHeaders,
+            redirect: "follow",
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (upstream.status >= 400) continue;
+
+          res.status(upstream.status);
+          const mediaMime = getMediaContentType(target, upstream.headers.get("content-type"));
+          res.setHeader("Content-Type", mediaMime);
+          res.setHeader("Cache-Control", "public, max-age=60");
+          if (upstream.headers.get("content-range")) res.setHeader("Content-Range", upstream.headers.get("content-range")!);
+          if (upstream.headers.get("accept-ranges")) res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges")!);
+          const len = upstream.headers.get("content-length");
+          if (len) res.setHeader("Content-Length", len);
+
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+
+          if (upstream.body) {
+            pipeWebStreamSafely(upstream.body as any, req, res);
+          } else {
+            const buffer = await upstream.arrayBuffer();
+            res.send(Buffer.from(buffer));
+          }
+          return;
+        } catch {
+          clearTimeout(timer);
+          continue;
+        }
+      }
+
+      // Main media path: could be M3U8 manifest OR direct video (MP4/MKV/WebM/TS)
+      const directController = new AbortController();
+      const directTimer = setTimeout(() => directController.abort(), Math.min(6000, remainingMs));
       try {
         const fetchHeaders: Record<string, string> = { ...streamHeaders };
         if (req.headers.range) fetchHeaders["Range"] = req.headers.range as string;
@@ -826,189 +966,201 @@ export async function handleStreamProxy(req: Request, res: Response) {
           method: req.method === "HEAD" ? "HEAD" : "GET",
           headers: fetchHeaders,
           redirect: "follow",
+          signal: directController.signal,
         });
-        if (upstream.status >= 400) continue;
+        clearTimeout(directTimer);
 
-        res.status(upstream.status);
-        const mediaMime = getMediaContentType(target, upstream.headers.get("content-type"));
-        res.setHeader("Content-Type", mediaMime);
-        res.setHeader("Cache-Control", "public, max-age=60");
-        if (upstream.headers.get("content-range")) res.setHeader("Content-Range", upstream.headers.get("content-range")!);
-        if (upstream.headers.get("accept-ranges")) res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges")!);
-        const len = upstream.headers.get("content-length");
-        if (len) res.setHeader("Content-Length", len);
+        if (upstream.status >= 200 && upstream.status < 400) {
+          const finalTarget = upstream.url || target;
+          const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
+          const isM3u =
+            contentType.includes("mpegurl") ||
+            contentType.includes("m3u8") ||
+            target.includes(".m3u8") ||
+            finalTarget.includes(".m3u8") ||
+            /\/manifests\/[^?\s]+\/[^?\s]+\.txt(\?|$)/i.test(finalTarget) ||
+            ((contentType.includes("text/plain") || contentType.includes("text/html")) &&
+              /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
+            /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget);
 
-        if (req.method === "HEAD") {
-          res.end();
-          return;
-        }
+          if (isM3u) {
+            const body = await upstream.text();
+            if (body.includes("#EXTM3U") || body.includes("#EXTINF")) {
+              const rewritten = rewriteM3uManifest(body, finalTarget, base);
+              res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+              res.setHeader("Cache-Control", "no-store");
+              res.send(rewritten);
+              return;
+            }
+            // HTML/text error page instead of manifest — try next candidate or self-heal
+            if (contentType.includes("text/html") || body.length < 4096) {
+              continue;
+            }
+          }
 
-        if (upstream.body) {
-          Readable.fromWeb(upstream.body as any).pipe(res);
-        } else {
-          const buffer = await upstream.arrayBuffer();
-          res.send(Buffer.from(buffer));
-        }
-        return;
-      } catch {
-        continue;
-      }
-    }
+          // Never pipe an HTML error/challenge page as a direct video stream
+          if (contentType.includes("text/html")) {
+            continue;
+          }
 
-    // Main media path: could be M3U8 manifest OR direct video (MP4/MKV/WebM/TS)
-    try {
-      const fetchHeaders: Record<string, string> = { ...streamHeaders };
-      if (req.headers.range) fetchHeaders["Range"] = req.headers.range as string;
+          // Direct video stream (e.g. VOD movie/series MP4 or direct video chunk)
+          res.status(upstream.status);
+          const mediaMime = getMediaContentType(finalTarget, contentType);
+          res.setHeader("Content-Type", mediaMime);
+          res.setHeader("Cache-Control", "public, max-age=60");
+          if (upstream.headers.get("content-range")) res.setHeader("Content-Range", upstream.headers.get("content-range")!);
+          if (upstream.headers.get("accept-ranges")) res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges")!);
+          const len = upstream.headers.get("content-length");
+          if (len) res.setHeader("Content-Length", len);
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 7000);
-      const upstream = await fetch(target, {
-        method: req.method === "HEAD" ? "HEAD" : "GET",
-        headers: fetchHeaders,
-        redirect: "follow",
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-
-      if (upstream.status >= 200 && upstream.status < 400) {
-        const finalTarget = upstream.url || target;
-        const contentType = upstream.headers.get("content-type") || "";
-        const isM3u =
-          contentType.includes("mpegurl") ||
-          contentType.includes("m3u8") ||
-          target.includes(".m3u8") ||
-          finalTarget.includes(".m3u8") ||
-          /\/manifests\/[^?\s]+\/[^?\s]+\.txt(\?|$)/i.test(finalTarget) ||
-          ((contentType.includes("text/plain") || contentType.includes("text/html")) &&
-            /\/(?:list|m3u|hls|playlist|manifest)\//i.test(finalTarget)) ||
-          /hotstream\.club\/(?:list|m3u)\//i.test(finalTarget);
-
-        if (isM3u) {
-          const body = await upstream.text();
-          if (body.includes("#EXTM3U") || body.includes("#EXTINF")) {
-            const rewritten = rewriteM3uManifest(body, finalTarget, base);
-            res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
-            res.setHeader("Cache-Control", "no-store");
-            res.send(rewritten);
+          if (req.method === "HEAD") {
+            res.end();
             return;
           }
-        }
 
-        // Direct video stream (e.g. VOD movie/series MP4 or direct video chunk)
-        res.status(upstream.status);
-        const mediaMime = getMediaContentType(finalTarget, contentType);
-        res.setHeader("Content-Type", mediaMime);
-        res.setHeader("Cache-Control", "public, max-age=60");
-        if (upstream.headers.get("content-range")) res.setHeader("Content-Range", upstream.headers.get("content-range")!);
-        if (upstream.headers.get("accept-ranges")) res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges")!);
-        const len = upstream.headers.get("content-length");
-        if (len) res.setHeader("Content-Length", len);
-
-        if (req.method === "HEAD") {
-          res.end();
+          if (upstream.body) {
+            pipeWebStreamSafely(upstream.body as any, req, res);
+          } else {
+            const buffer = await upstream.arrayBuffer();
+            res.send(Buffer.from(buffer));
+          }
           return;
         }
-
-        if (upstream.body) {
-          Readable.fromWeb(upstream.body as any).pipe(res);
-        } else {
-          const buffer = await upstream.arrayBuffer();
-          res.send(Buffer.from(buffer));
-        }
-        return;
+      } catch {
+        clearTimeout(directTimer);
+        // fallback to smartFetch below
       }
-    } catch {
-      // fallback to smartFetch below
-    }
 
-    // Fallback via smartFetch identity rotation
-    const retryHeaders = buildOutgoingStreamHeaders(target, headers, isManifestReq);
-    const result = await smartFetch(target, {
-      method: req.method === "HEAD" ? "HEAD" : "GET",
-      timeoutMs: 12000,
-      kind: "media",
-      referer: retryHeaders.Referer,
-      extraHeaders: retryHeaders,
-      country: row.geo_country,
-      attempts: 2,
-    });
+      if (res.writableEnded || req.destroyed || Date.now() > proxyDeadlineMs) break;
 
-    if (result.text && (result.text.includes("#EXTM3U") || target.includes(".m3u8"))) {
-      const rewritten = rewriteM3uManifest(result.text, target, base);
-      res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store");
-      res.send(rewritten);
-      return;
-    }
-
-    // Self-heal expired SetPlay / FastPlay signed manifest tokens directly from HDFilmCehennemi page
-    const sourcePage = headers["X-FilmCehennemi-Page"] || row.source_website;
-    if (!override && cIdx === 0 && sourcePage && /hdfilmcehennemi\.|fastplay\./i.test(`${sourcePage} ${target}`)) {
+      // Fallback via smartFetch identity rotation (strictly bounded)
       try {
-        const pageRes = await smartFetch(sourcePage, {
-          timeoutMs: 8000,
-          kind: "document",
-          country: "TR",
+        const retryHeaders = buildOutgoingStreamHeaders(target, headers, isManifestReq);
+        const result = await smartFetch(target, {
+          method: req.method === "HEAD" ? "HEAD" : "GET",
+          timeoutMs: Math.min(8000, Math.max(2500, proxyDeadlineMs - Date.now())),
+          kind: "media",
+          referer: retryHeaders.Referer,
+          extraHeaders: retryHeaders,
+          country: row.geo_country,
           attempts: 1,
-          extraHeaders: {
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-          },
         });
-        if (pageRes.text && pageRes.status < 400) {
-          const extracted = await extractStaticPlayerStreams(pageRes.text, pageRes.finalUrl || sourcePage);
-          const picked = await selectBestFullHdStream(
-            extracted.streams,
-            sourcePage,
-            row.title || "",
-            extracted.extraHeadersByUrl
-          );
-          if (picked && picked.url) {
-            const refreshedHdrs = picked.val.customHeaders || extracted.extraHeadersByUrl[picked.url] || {};
-            db.prepare(
-              `UPDATE autonomous_streams SET stream_url = ?, custom_headers = ?, updated_at = ? WHERE id = ?`
-            ).run(picked.url, JSON.stringify(refreshedHdrs), new Date().toISOString(), row.id);
-            const liveHdrs = buildOutgoingStreamHeaders(picked.url, refreshedHdrs, true);
-            const liveRes = await fetch(picked.url, { headers: liveHdrs, redirect: "follow" });
-            if (liveRes.ok) {
-              const liveBody = await liveRes.text();
-              if (liveBody.includes("#EXTM3U")) {
-                res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
-                res.setHeader("Cache-Control", "no-store");
-                res.send(rewriteM3uManifest(liveBody, picked.url, base));
-                return;
+
+        if (
+          result.status >= 200 &&
+          result.status < 400 &&
+          result.text &&
+          (result.text.includes("#EXTM3U") || result.text.includes("#EXTINF"))
+        ) {
+          const rewritten = rewriteM3uManifest(result.text, result.finalUrl || target, base);
+          res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.send(rewritten);
+          return;
+        }
+      } catch {
+        // continue to self-heal / next candidate
+      }
+
+      // Self-heal expired SetPlay / FastPlay signed manifest tokens directly from HDFilmCehennemi page
+      const sourcePage = headers["X-FilmCehennemi-Page"] || row.source_website;
+      if (
+        !override &&
+        cIdx === 0 &&
+        Date.now() < proxyDeadlineMs - 3000 &&
+        sourcePage &&
+        /hdfilmcehennemi\.|fastplay\./i.test(`${sourcePage} ${target}`)
+      ) {
+        try {
+          const pageRes = await smartFetch(sourcePage, {
+            timeoutMs: Math.min(7000, Math.max(2500, proxyDeadlineMs - Date.now())),
+            kind: "document",
+            country: "TR",
+            attempts: 1,
+            extraHeaders: {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            },
+          });
+          if (pageRes.text && pageRes.status >= 200 && pageRes.status < 400) {
+            const extracted = await extractStaticPlayerStreams(pageRes.text, pageRes.finalUrl || sourcePage);
+            const picked = await selectBestFullHdStream(
+              extracted.streams,
+              sourcePage,
+              row.title || "",
+              extracted.extraHeadersByUrl
+            );
+            if (picked && picked.url) {
+              const refreshedHdrs = picked.val.customHeaders || extracted.extraHeadersByUrl[picked.url] || {};
+              db.prepare(
+                `UPDATE autonomous_streams SET stream_url = ?, custom_headers = ?, updated_at = ? WHERE id = ?`
+              ).run(picked.url, JSON.stringify(refreshedHdrs), new Date().toISOString(), row.id);
+              const liveHdrs = buildOutgoingStreamHeaders(picked.url, refreshedHdrs, true);
+              const liveController = new AbortController();
+              const liveTimer = setTimeout(() => liveController.abort(), 7000);
+              try {
+                const liveRes = await fetch(picked.url, { headers: liveHdrs, redirect: "follow", signal: liveController.signal });
+                clearTimeout(liveTimer);
+                if (liveRes.ok) {
+                  const liveBody = await liveRes.text();
+                  if (liveBody.includes("#EXTM3U") || liveBody.includes("#EXTINF")) {
+                    res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+                    res.setHeader("Cache-Control", "no-store");
+                    res.send(rewriteM3uManifest(liveBody, picked.url, base));
+                    return;
+                  }
+                }
+              } catch {
+                clearTimeout(liveTimer);
               }
             }
           }
-        }
-      } catch {}
+        } catch {}
+      }
+    }
+
+    // All candidates (primary + failover mirrors) failed: never quarantine working/1080p streams on a single transient 502
+    if (!override) {
+      const nextFail = Number(row.failure_count || 0) + 1;
+      const isHighResOrTokenVod =
+        (row.type === "movie" || row.type === "series") &&
+        (/\b(1080p?|fhd|full\s*hd|4k|uhd|2160p?)\b/i.test(
+          `${row.quality_tier || ""} ${row.resolution || ""} ${row.title || ""} ${row.stream_url || ""}`
+        ) ||
+          /fastplay\.mom|hdfilmcehennemi\./i.test(`${row.source_website || ""} ${row.stream_url || ""}`));
+      const minProxyFails = isHighResOrTokenVod ? 4 : 2;
+      const nowIso = new Date().toISOString();
+
+      if (nextFail < minProxyFails) {
+        db.prepare(
+          `UPDATE autonomous_streams SET failure_count = ?, first_failed_at = COALESCE(first_failed_at, ?), updated_at = ? WHERE id = ?`
+        ).run(nextFail, nowIso, nowIso, row.id);
+      } else if (row.failover_group) {
+        quarantineFailoverGroup(row.failover_group, "Tüm ayna kaynaklar (failover_group) yanıt vermedi / 502");
+      } else {
+        quarantineStream(row.id, "Akış kaynağı yanıt vermedi / 502");
+      }
+    }
+
+    if (!res.headersSent) {
+      res.status(502).json({
+        ok: false,
+        error: "All stream sources unavailable or blocked by upstream CDN",
+        id: row.id,
+        type: row.type,
+        direct_url: row.stream_url,
+      });
+    }
+  } catch (err: any) {
+    if (!res.headersSent) {
+      res.status(502).json({
+        ok: false,
+        error: err?.message || "Stream proxy error",
+        id: row?.id || req.params?.id || null,
+        direct_url: row?.stream_url || null,
+      });
     }
   }
-
-  // All candidates (primary + failover mirrors) failed: never quarantine working/1080p streams on a single transient 502
-  if (!override) {
-    const nextFail = Number(row.failure_count || 0) + 1;
-    const isHighResOrTokenVod =
-      (row.type === "movie" || row.type === "series") &&
-      (/\b(1080p?|fhd|full\s*hd|4k|uhd|2160p?)\b/i.test(
-        `${row.quality_tier || ""} ${row.resolution || ""} ${row.title || ""} ${row.stream_url || ""}`
-      ) ||
-        /fastplay\.mom|hdfilmcehennemi\./i.test(`${row.source_website || ""} ${row.stream_url || ""}`));
-    const minProxyFails = isHighResOrTokenVod ? 4 : 2;
-    const nowIso = new Date().toISOString();
-
-    if (nextFail < minProxyFails) {
-      db.prepare(
-        `UPDATE autonomous_streams SET failure_count = ?, first_failed_at = COALESCE(first_failed_at, ?), updated_at = ? WHERE id = ?`
-      ).run(nextFail, nowIso, nowIso, row.id);
-    } else if (row.failover_group) {
-      quarantineFailoverGroup(row.failover_group, "Tüm ayna kaynaklar (failover_group) yanıt vermedi / 502");
-    } else {
-      quarantineStream(row.id, "Akış kaynağı yanıt vermedi / 502");
-    }
-  }
-
-  res.status(502).json({ error: "All stream sources unavailable or blocked by upstream CDN" });
 }
 
 // ----------------------------------------------------
@@ -1196,11 +1348,13 @@ export function handleConsoleStreams(req: Request, res: Response) {
     const onlyNews = req.query.onlyNews === "1" || req.query.onlyNews === "true";
     const onlyQuarantined = req.query.onlyQuarantined === "1" || req.query.onlyQuarantined === "true";
     const groupBackups = req.query.groupBackups === "1" || req.query.groupBackups === "true";
+    const excludeShorts = req.query.excludeShorts !== "0" && req.query.excludeShorts !== "false";
+    const excludeForeign = req.query.excludeForeign === "1" || req.query.excludeForeign === "true";
     const limit = Number(req.query.limit) || 300;
     const offset = Number(req.query.offset) || 0;
 
     if (groupBackups) {
-      const pool = listStreamsFiltered({
+      const rawPool = listStreamsFiltered({
         q,
         status,
         tier,
@@ -1212,15 +1366,33 @@ export function handleConsoleStreams(req: Request, res: Response) {
         onlyVod,
         onlyNews,
         onlyQuarantined,
+        excludeForeign,
         limit: 10000,
         offset: 0,
       });
+      const pool = excludeShorts ? rawPool.filter((row) => !isShortOrClipStream(row)) : rawPool;
       const grouped = groupLiveChannelBackups(pool, 15);
       res.json(grouped.slice(offset, offset + limit));
       return;
     }
 
-    const data = listStreamsFiltered({ q, status, tier, type, onlyTurkish, onlyUnknown, onlyM3u, onlyLiveTv, onlyVod, onlyNews, onlyQuarantined, limit, offset });
+    const rawList = listStreamsFiltered({
+      q,
+      status,
+      tier,
+      type,
+      onlyTurkish,
+      onlyUnknown,
+      onlyM3u,
+      onlyLiveTv,
+      onlyVod,
+      onlyNews,
+      onlyQuarantined,
+      excludeForeign,
+      limit: excludeShorts ? Math.min(limit * 2, 1000) : limit,
+      offset,
+    });
+    const data = excludeShorts ? rawList.filter((row) => !isShortOrClipStream(row)).slice(0, limit) : rawList;
     res.json(data);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -3150,7 +3322,7 @@ function stageCleanGitRepo(tempDir: string, rootDir: string): void {
 export async function handleConsoleGithubStatus(_req: Request, res: Response) {
   try {
     const rootDir = process.cwd();
-    const remoteUrl = "https://github.com/infometaelektronik-oss/Core-streamENG-NE";
+    const remoteUrl = "https://github.com/infometaelektronik-oss/Stream-Core-Engine-v2";
     const hasGit = fs.existsSync(path.join(rootDir, ".git"));
 
     if (hasGit) {
@@ -3161,7 +3333,7 @@ export async function handleConsoleGithubStatus(_req: Request, res: Response) {
       res.json({
         ok: true,
         gitInitialized: true,
-        repo: "infometaelektronik-oss/Core-streamENG-NE",
+        repo: "infometaelektronik-oss/Stream-Core-Engine-v2",
         remoteUrl,
         branch,
         lastCommit,
@@ -3176,7 +3348,7 @@ export async function handleConsoleGithubStatus(_req: Request, res: Response) {
     res.json({
       ok: true,
       gitInitialized: false,
-      repo: "infometaelektronik-oss/Core-streamENG-NE",
+      repo: "infometaelektronik-oss/Stream-Core-Engine-v2",
       remoteUrl,
       branch: "main",
       lastCommit: "Yerel Çalışma Kopyası (Senkronizasyona Hazır)",
@@ -3237,7 +3409,7 @@ export async function handleConsoleGithubPush(req: Request, res: Response) {
 
     const pushOutput = execFileSync(
       "git",
-      ["push", "https://github.com/infometaelektronik-oss/Core-streamENG-NE.git", "HEAD:main"],
+      ["push", "https://github.com/infometaelektronik-oss/Stream-Core-Engine-v2.git", "HEAD:main"],
       {
         cwd: pushCwd,
         encoding: "utf-8",
@@ -4384,6 +4556,149 @@ export async function handleConsoleVodClassifyGenres(req: Request, res: Response
     res.json({ ok: true, ...result });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err?.message || "Film türleri sınıflandırılamadı." });
+  }
+}
+
+export function handleConsoleForeignChannels(req: Request, res: Response) {
+  try {
+    const db = getRawDb();
+    const countryFilter = normalizeGeoCountryCode(String(req.query.country || ""));
+    const genreFilter = String(req.query.genre || "").trim();
+    const q = String(req.query.q || "").trim().toLocaleLowerCase("tr-TR");
+    const tier = String(req.query.tier || "").trim().toUpperCase();
+    const excludeShorts = req.query.excludeShorts !== "0" && req.query.excludeShorts !== "false";
+    const groupBackups = req.query.groupBackups !== "0" && req.query.groupBackups !== "false";
+    const limit = Math.min(Math.max(Number(req.query.limit) || 120, 1), 500);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+
+    const allRows = db
+      .prepare(
+        `SELECT id, title, type, category, stream_url, poster_image_url, resolution, quality_tier,
+                bitrate_kbps, response_ms, status, failure_count, source, source_website, priority,
+                geo_country, audio_lang, platform_brand, origin_scope, media_kind, iptv_group,
+                last_checked_at, failover_group, custom_headers
+         FROM autonomous_streams
+         WHERE ${FOREIGN_LIVE_SQL_CONDITION}
+         ORDER BY priority DESC, response_ms ASC, updated_at DESC`
+      )
+      .all() as any[];
+
+    const cleanRows = excludeShorts ? allRows.filter((r) => !isShortOrClipStream(r)) : allRows;
+
+    // Build country sub-category counts (across ALL foreign live channels, never mixing with TR)
+    const countryCounts = new Map<string, number>();
+    const normalizedRows = cleanRows.map((row) => {
+      const code = normalizeGeoCountryCode(row.geo_country) || "INT";
+      const genre = normalizeForeignGenre(row.category, row.title);
+      countryCounts.set(code, (countryCounts.get(code) || 0) + 1);
+      return {
+        ...row,
+        geo_country: code,
+        normalized_genre: genre,
+        custom_headers:
+          typeof row.custom_headers === "string"
+            ? (() => {
+                try {
+                  return JSON.parse(row.custom_headers);
+                } catch {
+                  return {};
+                }
+              })()
+            : row.custom_headers || {},
+      };
+    });
+
+    const countries = Array.from(countryCounts.entries())
+      .map(([code, count]) => ({ ...getCountryMeta(code), count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "tr"));
+
+    // Filter by selected country first so genre chips accurately show genres within that country
+    const byCountry =
+      countryFilter && countryFilter !== "ALL"
+        ? normalizedRows.filter((r) => r.geo_country === countryFilter)
+        : normalizedRows;
+
+    const genreCounts = new Map<string, number>();
+    for (const r of byCountry) {
+      genreCounts.set(r.normalized_genre, (genreCounts.get(r.normalized_genre) || 0) + 1);
+    }
+    const genres = Array.from(genreCounts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "tr"));
+
+    let filtered = byCountry;
+    if (genreFilter && genreFilter !== "ALL") {
+      filtered = filtered.filter((r) => r.normalized_genre === genreFilter);
+    }
+    if (tier) {
+      filtered = filtered.filter((r) => String(r.quality_tier || "").toUpperCase() === tier);
+    }
+    if (q) {
+      filtered = filtered.filter(
+        (r) =>
+          String(r.title || "").toLocaleLowerCase("tr-TR").includes(q) ||
+          String(r.category || "").toLocaleLowerCase("tr-TR").includes(q) ||
+          String(r.stream_url || "").toLowerCase().includes(q)
+      );
+    }
+
+    const grouped = groupBackups ? groupLiveChannelBackups(filtered, 10) : filtered;
+    const paged = grouped.slice(offset, offset + limit);
+
+    res.json({
+      ok: true,
+      total: normalizedRows.length,
+      filteredTotal: grouped.length,
+      countryCount: countries.length,
+      countries,
+      genres,
+      items: paged,
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Yabancı kanallar yüklenemedi" });
+  }
+}
+
+export async function handleConsoleDiscoverForeignChannels(req: Request, res: Response) {
+  try {
+    const country = normalizeGeoCountryCode(String(req.body?.country || ""));
+    const genre = String(req.body?.genre || "").trim();
+    const queryLabel = [country ? `country:${country}` : "world", genre || "sports news movies documentary kids music"].join(" ");
+
+    const discovered = await discoverFromPortal("world_live", queryLabel);
+    const jobs = discovered.slice(0, 24).map((url) => {
+      let referer = "https://pluto.tv/";
+      try {
+        referer = `${new URL(url).origin}/`;
+      } catch {}
+      return {
+        url,
+        referer,
+        depth: 1,
+        idPrefix: "world_live",
+      };
+    });
+
+    const enqueued = jobs.length > 0 ? enqueueCrawlJobs(jobs) : 0;
+    try {
+      const db = getRawDb();
+      db.prepare("INSERT INTO scraper_logs (level, phase, message, meta) VALUES (?, ?, ?, ?)").run(
+        "ok",
+        "world_live",
+        `Yabancı/Dünya canlı TV keşfi başlatıldı: ${discovered.length} portal/bağlantı bulundu, ${enqueued} kuyruğa alındı.`,
+        JSON.stringify({ country: country || "ALL", genre: genre || "ALL", discovered: discovered.length, enqueued })
+      );
+    } catch {}
+
+    invalidateApiReadCache();
+    res.json({
+      ok: true,
+      discoveredUrls: discovered.length,
+      enqueued,
+      message: `Dünya canlı TV taraması kuyruğa alındı (${discovered.length} kaynak tarandı, ${enqueued} yeni iş eklendi).`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || "Yabancı kanal keşfi başlatılamadı" });
   }
 }
 

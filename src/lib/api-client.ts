@@ -246,6 +246,8 @@ export const api = {
     onlyVod?: boolean;
     onlyQuarantined?: boolean;
     groupBackups?: boolean;
+    excludeShorts?: boolean;
+    excludeForeign?: boolean;
     limit?: number;
     offset?: number;
     forceRefresh?: boolean;
@@ -263,6 +265,8 @@ export const api = {
     if (params.onlyVod) sp.set("onlyVod", "1");
     if (params.onlyQuarantined) sp.set("onlyQuarantined", "1");
     if (params.groupBackups) sp.set("groupBackups", "1");
+    if (params.excludeShorts !== undefined) sp.set("excludeShorts", params.excludeShorts ? "1" : "0");
+    if (params.excludeForeign) sp.set("excludeForeign", "1");
     if (params.limit) sp.set("limit", String(params.limit));
     if (params.offset) sp.set("offset", String(params.offset));
 
@@ -274,6 +278,60 @@ export const api = {
       forceRefresh: params.forceRefresh,
       errorMessage: "Akış listesi yüklenemedi",
     });
+  },
+
+  async getForeignChannels(params: {
+    country?: string;
+    genre?: string;
+    q?: string;
+    tier?: string;
+    excludeShorts?: boolean;
+    groupBackups?: boolean;
+    limit?: number;
+    offset?: number;
+    forceRefresh?: boolean;
+  } = {}): Promise<{
+    ok: boolean;
+    total: number;
+    filteredTotal: number;
+    countryCount: number;
+    countries: Array<{ code: string; name: string; flag: string; region: string; count: number }>;
+    genres: Array<{ name: string; count: number }>;
+    items: StreamItem[];
+  }> {
+    const sp = new URLSearchParams();
+    if (params.country && params.country !== "ALL") sp.set("country", params.country);
+    if (params.genre && params.genre !== "ALL") sp.set("genre", params.genre);
+    if (params.q) sp.set("q", params.q);
+    if (params.tier) sp.set("tier", params.tier);
+    if (params.excludeShorts !== undefined) sp.set("excludeShorts", params.excludeShorts ? "1" : "0");
+    if (params.groupBackups !== undefined) sp.set("groupBackups", params.groupBackups ? "1" : "0");
+    if (params.limit) sp.set("limit", String(params.limit));
+    if (params.offset) sp.set("offset", String(params.offset));
+    const qs = sp.toString();
+    return cachedJsonFetch(`/api/console/foreign-channels${qs ? `?${qs}` : ""}`, {
+      ttlMs: 15000,
+      staleTtlMs: 45000,
+      priority: "high",
+      forceRefresh: params.forceRefresh,
+      errorMessage: "Yabancı kanallar yüklenemedi",
+    });
+  },
+
+  async discoverForeignChannels(params: { country?: string; genre?: string } = {}): Promise<{
+    ok: boolean;
+    enqueued: number;
+    discoveredUrls: number;
+    message: string;
+  }> {
+    const res = await fetch("/api/console/foreign-channels/discover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Yabancı kanal keşfi başlatılamadı");
+    return data;
   },
 
   async updateStream(data: { id: string; priority?: number; status?: string; remove?: boolean }) {

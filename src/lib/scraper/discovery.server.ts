@@ -38,6 +38,28 @@ export const DIRECT_PORTAL_SEEDS: Record<string, string[]> = {
     "https://www.nowtv.com.tr/canli-yayin",
     "https://www.trtizle.com/canli-tv",
   ],
+  world_live: [
+    // Global News & Documentary
+    "https://www.dw.com/en/live-tv/s-100825",
+    "https://www.france24.com/en/live",
+    "https://www.euronews.com/live",
+    "https://www.aljazeera.com/live",
+    "https://www3.nhk.or.jp/nhkworld/en/live/",
+    "https://news.sky.com/watch-live",
+    // Global Sports, Movies, Entertainment & Multi-Country FAST
+    "https://pluto.tv/en/live-tv",
+    "https://watch.plex.tv/live-tv",
+    "https://www.xumo.tv/channels",
+    "https://www.rtve.es/play/videos/directo/",
+    "https://www.raiplay.it/dirette",
+    "https://www.arte.tv/en/live/",
+    "https://www.cbsnews.com/live/",
+    "https://abcnews.go.com/Live",
+    "https://www.redbull.com/int-en/tv/live",
+    "https://www.cbc.ca/player/live",
+    "https://www.zdf.de/live-tv",
+    "https://www.ardmediathek.de/live",
+  ],
 };
 
 const BLOCKED_DISCOVERY_HOSTS = /archive\.org|github\.com|raw\.githubusercontent\.com|iptv-org\.github\.io|youtube\.com|youtu\.be/i;

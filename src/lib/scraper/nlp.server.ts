@@ -119,9 +119,10 @@ export async function generateAutonomousDiscoveryQueries(opts: {
 
   const prompt = `Sen Core Stream Engine otonom IPTV sisteminin en güçlü Derin Keşif Liderisin (Nemotron 3 Ultra 550B).
 Görevin: DuckDuckGo, GitHub, archive.org veya iptv-org KULLANMADAN çalışacak ${count} adet yeni, benzersiz, maksimum kapsamlı keşif hedefi üretmek:
-1. Canlı TV (Ulusal, Haber, Spor, Belgesel, Yerel, Çocuk, Müzik)
-2. Film (Yeşilçam 1950-1989, Güncel Türk Sineması 1990-2026, Yabancı FHD/4K)
-3. Dizi (1. bölümden son bölüme tam sezon, 13 dijital platform: Netflix, Disney+, Prime Video, Max, Apple TV+, TOD/beIN, D-Smart Go, Turkcell TV+, BluTV, Gain, Exxen, PuhuTV, Tabii)
+1. Türk Canlı TV (Ulusal, Haber, Spor, Belgesel, Yerel, Çocuk, Müzik — sadece TR)
+2. Yabancı / Dünya Canlı TV ("world_live" motoru ile ülke ülke ayrılmış: US, UK, DE, FR, IT, ES, NL, RU, AZ, PL, RO, HU, GR, UA, IN, BR, MX, AR, PE, CL, JP, KR, CN, CA, AU, Arap Dünyası — Spor, Haber, Sinema, Dizi, Belgesel, Çocuk, Müzik, Eğlence, Kültür dahil TÜM türlerde; Türk kanallarıyla asla karıştırma)
+3. Film (Yeşilçam 1950-1989, Güncel Türk Sineması 1990-2026, Yabancı FHD/4K)
+4. Dizi (1. bölümden son bölüme tam sezon, 13 dijital platform: Netflix, Disney+, Prime Video, Max, Apple TV+, TOD/beIN, D-Smart Go, Turkcell TV+, BluTV, Gain, Exxen, PuhuTV, Tabii)
 
 Odak Alanı: ${focus}
 Mevcut Sorgular (bunları tekrarlama): ${JSON.stringify(recent)}
@@ -132,6 +133,7 @@ Sadece şu engine değerlerinden birini seç:
 - "official_tr"
 - "vod_portals"
 - "cdn_scanner"
+- "world_live"
 - "nvidia_ai"
 
 JSON döndür: {"queries": [{"engine": "...", "query": "...", "reasoning": "..."}]}`;
@@ -144,6 +146,7 @@ JSON döndür: {"queries": [{"engine": "...", "query": "...", "reasoning": "..."
     "official_tr",
     "vod_portals",
     "cdn_scanner",
+    "world_live",
   ]);
 
   const normalizeItems = (
@@ -277,23 +280,31 @@ export function smartHeuristicResolve(stream: {
     title = "CNN Türk HD"; category = "Haber"; geo_country = "TR"; confidence = 0.95;
   } else if (isLinearLiveBroadcast && (url.includes("startv") || url.includes("star_tv") || /star\s*tv/i.test(rawTitle))) {
     title = "Star TV HD"; category = "Ulusal"; geo_country = "TR"; confidence = 0.95;
-  } else if (isLinearLiveBroadcast && (url.includes("ntv") || /ntv\s*haber|ntv\s*canli/i.test(rawTitle))) {
+  } else if (
+    isLinearLiveBroadcast &&
+    !/(?:\.(?:in|pe|cl|ro|mk|es|ru|lk|pk|bd|id|gh|nl|hu|pl|gr|de|fr|it|br|mx|co|ec|cr|do|gt|ve|py|bo|nz|ar)(?:[/:?#]|$)|test_atv_(?:hungary|spirit)|postatv|mariatvcdn|amelbatv|streamhispanatv|sonarbanglatv|tangotv|ottlive|voxtvhd|al-zahratv|shockmedia|emisoras\.tv|tanitweb|lequipe|bucovinatv|alcarria|estrellatv|amritatv|darshanatv|harekrsnatv|kappatv|diyatv|dumatv|holatv|intermediatv|jalwatv|jayatv|karibenatv|margamarga|markatv|mastvgt|megatv|chadatv|atvijf|ghanatv|manatv|bild-und-ton|30a-tv|mjunoon|tustreaming|egostreaming|innovatestream|nasatv\.com\.mk)/i.test(url) &&
+    (/(?:^|[/._-])ntv(?:$|[/._-])/.test(url) || /ntv\s*haber|ntv\s*canli/i.test(rawTitle))
+  ) {
     title = "NTV HD"; category = "Haber"; geo_country = "TR"; confidence = 0.95;
   } else if (isLinearLiveBroadcast && (url.includes("showtv") || url.includes("show_tv") || /show\s*tv/i.test(rawTitle))) {
     title = "Show TV HD"; category = "Ulusal"; geo_country = "TR"; confidence = 0.95;
   } else if (isLinearLiveBroadcast && (url.includes("haberturk") || /haber\s*türk|haberturk/i.test(rawTitle))) {
     title = "Habertürk TV HD"; category = "Haber"; geo_country = "TR"; confidence = 0.95;
-  } else if (isLinearLiveBroadcast && (url.includes("atv") || /atv\s*canli|atv\s*türkiye/i.test(rawTitle))) {
+  } else if (
+    isLinearLiveBroadcast &&
+    !/(?:\.(?:in|pe|cl|ro|mk|es|ru|lk|pk|bd|id|gh|nl|hu|pl|gr|de|fr|it|br|mx|co|ec|cr|do|gt|ve|py|bo|nz|ar)(?:[/:?#]|$)|test_atv_(?:hungary|spirit)|postatv|mariatvcdn|amelbatv|streamhispanatv|sonarbanglatv|tangotv|ottlive|voxtvhd|al-zahratv|shockmedia|emisoras\.tv|tanitweb|lequipe|bucovinatv|alcarria|estrellatv|amritatv|darshanatv|harekrsnatv|kappatv|diyatv|dumatv|holatv|intermediatv|jalwatv|jayatv|karibenatv|margamarga|markatv|mastvgt|megatv|chadatv|atvijf|ghanatv|manatv|bild-und-ton|30a-tv|mjunoon|tustreaming|egostreaming|innovatestream|nasatv\.com\.mk)/i.test(url) &&
+    (/(?:^|[/._-])atv(?:$|[/._-])/.test(url) || /atv\s*canli|atv\s*türkiye/i.test(rawTitle))
+  ) {
     if (url.includes("aspor")) { title = "A Spor HD"; category = "Spor"; }
     else if (url.includes("ahaber")) { title = "A Haber HD"; category = "Haber"; }
-    else if (url.includes("apara")) { title = "A Para HD"; category = "Haber"; }
-    else if (url.includes("a2")) { title = "A2 TV HD"; category = "Ulusal"; }
+    else if (url.includes("apara")) { title = "A Para HD"; category: "Haber"; }
+    else if (url.includes("a2")) { title = "A2 TV HD"; category: "Ulusal"; }
     else { title = "ATV HD"; category = "Ulusal"; }
     geo_country = "TR"; confidence = 0.95;
-  } else if (isLinearLiveBroadcast && (url.includes("tv8") || /tv8\s*canli/i.test(rawTitle))) {
+  } else if (isLinearLiveBroadcast && (/(?:^|[/._-])tv[_-]?8(?:$|[/._-])/.test(url) || /tv8\s*canli/i.test(rawTitle))) {
     title = url.includes("bucuk") || url.includes("8bucuk") || url.includes("8.5") ? "TV8.5 HD" : "TV8 HD";
     category = "Ulusal"; geo_country = "TR"; confidence = 0.95;
-  } else if (isLinearLiveBroadcast && (url.includes("nowtv") || url.includes("foxtv") || /now\s*tv|fox\s*tv/i.test(rawTitle))) {
+  } else if (isLinearLiveBroadcast && (/(?:^|[/._-])now[_-]?tv(?:$|[/._-])|foxtv/.test(url) || /now\s*tv|fox\s*tv/i.test(rawTitle))) {
     title = "NOW TV HD (Fox)"; category = "Ulusal"; geo_country = "TR"; confidence = 0.95;
   } else if (isLinearLiveBroadcast && (url.includes("sozcu") || url.includes("szctv") || /sözcü|sozcu|szc/i.test(rawTitle))) {
     title = "Sözcü TV HD (SZC)"; category = "Haber"; geo_country = "TR"; confidence = 0.95;
@@ -307,9 +318,9 @@ export function smartHeuristicResolve(stream: {
     title = "Kanal 7 HD"; category = "Ulusal"; geo_country = "TR"; confidence = 0.95;
   } else if (isLinearLiveBroadcast && (url.includes("teve2") || /teve\s*2/i.test(rawTitle))) {
     title = "teve2 HD"; category = "Ulusal"; geo_country = "TR"; confidence = 0.95;
-  } else if (isLinearLiveBroadcast && (url.includes("dmax") || /dmax/i.test(rawTitle))) {
+  } else if (isLinearLiveBroadcast && (/(?:^|[/._-])dmax(?:$|[/._-])/.test(url) || /dmax\s*t[üu]rkiye/i.test(rawTitle))) {
     title = "DMAX Türkiye HD"; category = "Belgesel"; geo_country = "TR"; confidence = 0.90;
-  } else if (isLinearLiveBroadcast && (url.includes("tlc") || /tlc/i.test(rawTitle))) {
+  } else if (isLinearLiveBroadcast && (/(?:^|[/._-])tlc(?:$|[/._-])/.test(url) || /tlc\s*t[üu]rkiye/i.test(rawTitle))) {
     title = "TLC Türkiye HD"; category = "Belgesel"; geo_country = "TR"; confidence = 0.90;
   } else if (isLinearLiveBroadcast && (url.includes("kralpop") || url.includes("kralpoptv"))) {
     title = "Kral Pop TV HD"; category = "Müzik"; geo_country = "TR"; confidence = 0.90;

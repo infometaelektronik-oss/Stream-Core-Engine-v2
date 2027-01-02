@@ -80,7 +80,7 @@ export function GithubSyncModal({ onClose, showToast }: Props) {
   };
 
   const copyManualCommand = () => {
-    const cmd = `git push https://${token || "<GITHUB_TOKEN>"}@github.com/infometaelektronik-oss/Core-streamENG-NE.git main`;
+    const cmd = `git push https://${token || "<GITHUB_TOKEN>"}@github.com/infometaelektronik-oss/Stream-Core-Engine-v2.git main`;
     navigator.clipboard.writeText(cmd);
     setCopiedCmd(true);
     setTimeout(() => setCopiedCmd(false), 2500);
@@ -100,7 +100,7 @@ export function GithubSyncModal({ onClose, showToast }: Props) {
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 GitHub Senkronizasyonu & Geri Yükleme
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">
-                  Core-streamENG-NE
+                  Stream-Core-Engine-v2
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
@@ -152,12 +152,12 @@ export function GithubSyncModal({ onClose, showToast }: Props) {
                 Hedef Depo & Dal:
               </span>
               <a
-                href={status?.remoteUrl || "https://github.com/infometaelektronik-oss/Core-streamENG-NE"}
+                href={status?.remoteUrl || "https://github.com/infometaelektronik-oss/Stream-Core-Engine-v2"}
                 target="_blank"
                 rel="noreferrer"
                 className="font-mono text-indigo-400 hover:underline flex items-center gap-1 font-semibold"
               >
-                infometaelektronik-oss/Core-streamENG-NE:main
+                infometaelektronik-oss/Stream-Core-Engine-v2:main
                 <ExternalLink className="h-3 w-3" />
               </a>
             </div>

@@ -53,6 +53,7 @@ import { useFirebase } from "./FirebaseProvider";
 import type { UserPlaylistPresetDoc } from "../lib/firebase";
 import { lazyWithRetry } from "../lib/lazy-with-retry";
 import { CrawlJobsModal } from "./CrawlJobsModal";
+import { TgNexoraApiCard } from "./TgNexoraApiCard";
 
 const HlsPlayerModal = lazyWithRetry(() => import("./HlsPlayerModal").then((m) => ({ default: m.HlsPlayerModal })));
 const VodTab = lazyWithRetry(() => import("./VodTab").then((m) => ({ default: m.VodTab })));
@@ -60,6 +61,7 @@ const NewsTab = lazyWithRetry(() => import("./NewsTab").then((m) => ({ default: 
 const ForeignSeriesTab = lazyWithRetry(() => import("./ForeignSeriesTab").then((m) => ({ default: m.ForeignSeriesTab })));
 const TvProgramsTab = lazyWithRetry(() => import("./TvProgramsTab").then((m) => ({ default: m.TvProgramsTab })));
 const TurkishCinemaTab = lazyWithRetry(() => import("./TurkishCinemaTab").then((m) => ({ default: m.TurkishCinemaTab })));
+const ForeignChannelsTab = lazyWithRetry(() => import("./ForeignChannelsTab").then((m) => ({ default: m.ForeignChannelsTab })));
 const M3uExportModal = lazyWithRetry(() => import("./M3uExportModal").then((m) => ({ default: m.M3uExportModal })));
 const TriAgentModal = lazyWithRetry(() => import("./TriAgentModal").then((m) => ({ default: m.TriAgentModal })));
 const GithubSyncModal = lazyWithRetry(() => import("./GithubSyncModal").then((m) => ({ default: m.GithubSyncModal })));
@@ -89,6 +91,7 @@ interface Props {
 const TABS = [
   { id: "overview", label: "Genel Bakış", icon: Activity },
   { id: "streams", label: "Canlı TV & Akışlar", icon: Waves },
+  { id: "foreign_channels", label: "Yabancı Kanallar", icon: Globe2 },
   { id: "news", label: "Haberler", icon: Newspaper },
   { id: "vod", label: "Film & Dizi", icon: Film },
   { id: "foreign_series", label: "Platform & Yabancı", icon: Layers },
@@ -438,7 +441,7 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
         <button
           type="button"
           onClick={() => {
-            onNavigate("/");
+            onNavigate("/landing");
             onSelectTab?.();
           }}
           className="w-full rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white px-3 py-1.5 text-[11px] font-medium transition-colors text-center"
@@ -848,6 +851,13 @@ export function ConsolePage({ onNavigate, onLogout }: Props) {
                   setTriAgentTargetStream(stream);
                   setIsTriAgentModalOpen(true);
                 }}
+              />
+            )}
+
+            {tab === "foreign_channels" && (
+              <ForeignChannelsTab
+                onPreview={(stream) => setPreviewStream(stream)}
+                showToast={showToast}
               />
             )}
 
@@ -1932,6 +1942,7 @@ function StreamsTab({
   const [autoResolving, setAutoResolving] = useState(false);
   const [sortBy, setSortBy] = useState<"priority" | "title_asc" | "title_desc" | "response" | "category">("priority");
   const [groupBackups, setGroupBackups] = useState(true);
+  const [hideShorts, setHideShorts] = useState(true);
   const [expandedBackupsId, setExpandedBackupsId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1956,6 +1967,8 @@ function StreamsTab({
         onlyLiveTv: true,
         onlyM3u: filterMode === "m3u",
         groupBackups,
+        excludeShorts: hideShorts,
+        excludeForeign: true,
         limit: 150,
         offset,
       });
@@ -1988,7 +2001,7 @@ function StreamsTab({
       fetchStreams(false);
     }, 200);
     return () => clearTimeout(timer);
-  }, [q, tier, status, filterMode, groupBackups]);
+  }, [q, tier, status, filterMode, groupBackups, hideShorts]);
 
   const handleUpdate = async (id: string, patch: { priority?: number; status?: string; remove?: boolean }) => {
     try {
@@ -2236,6 +2249,22 @@ function StreamsTab({
               <Layers className="w-3.5 h-3.5" />
               <span>{groupBackups ? "Yedekli: Açık" : "Tüm Kopyalar"}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExpandedBackupsId(null);
+                setHideShorts((v) => !v);
+              }}
+              className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                hideShorts
+                  ? "bg-blue-500/15 text-blue-300 border-blue-400/35"
+                  : "bg-black/60 text-slate-400 border-white/12 hover:text-white"
+              }`}
+              title="Kısa videoları, dikey videoları, fragman ve sosyal medya kliplerini gizler"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span>{hideShorts ? "Kısa/Dikey: Gizli" : "Kısa/Dikey: Açık"}</span>
+            </button>
           </div>
         }
       >
@@ -2461,14 +2490,25 @@ function StreamsTab({
                                   <span className="shrink-0 px-1.5 py-0.5 rounded bg-white/10 text-slate-300 font-mono text-[10px]">
                                     Yedek {idx + 1}
                                   </span>
+                                  {b.geo_country && (
+                                    <span className="shrink-0 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/25 font-mono text-[10px]">
+                                      {b.geo_country}
+                                    </span>
+                                  )}
                                   <span className="truncate text-slate-200 font-medium" title={b.title}>
                                     {b.quality_tier || b.resolution || "Oto"}
                                   </span>
                                   <span className="font-mono text-slate-400 tabular-nums shrink-0">
                                     {b.response_ms ? `${b.response_ms} ms` : "-"}
                                   </span>
-                                  <span className="truncate text-slate-500 font-mono text-[10px]">
-                                    {b.source || "-"}
+                                  <span className="truncate text-slate-500 font-mono text-[10px]" title={b.stream_url}>
+                                    {(() => {
+                                      try {
+                                        return new URL(b.stream_url).hostname;
+                                      } catch {
+                                        return b.source || "-";
+                                      }
+                                    })()}
                                   </span>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
@@ -3490,6 +3530,12 @@ function IntegrationsTab({
 
   return (
     <div className="space-y-6">
+      <TgNexoraApiCard
+        resources={resources}
+        onRefresh={onRefresh}
+        showToast={showToast}
+      />
+
       <FirebaseCloudCard
         overview={overview}
         onPreview={onPreview}

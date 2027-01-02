@@ -4164,6 +4164,7 @@ export function listStreamsFiltered(opts: {
   onlyNews?: boolean;
   onlyVod?: boolean;
   onlyQuarantined?: boolean;
+  excludeForeign?: boolean;
   limit?: number;
   offset?: number;
 }) {
@@ -4209,6 +4210,9 @@ export function listStreamsFiltered(opts: {
     sql += ` AND (${PURE_NEWS_SQL_CONDITION})`;
   } else if (opts.onlyLiveTv) {
     sql += ` AND (${PURE_LIVE_TV_SQL_CONDITION})`;
+  }
+  if (opts.excludeForeign) {
+    sql += ` AND upper(trim(coalesce(geo_country, ''))) IN ('', 'TR', 'UNKNOWN')`;
   }
 
   if (opts.onlyVod) {

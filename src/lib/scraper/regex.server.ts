@@ -192,8 +192,11 @@ export function isVerticalDimensions(width: number, height: number): boolean {
 export function isVerticalVideoUrl(url = ""): boolean {
   const lower = (url || "").toLowerCase();
   if (!lower) return false;
-  if (/\/(?:vertical|portrait|reels|shorts)\b/i.test(lower)) return true;
+  if (/(?:\/|[._-])(?:vertical|portrait|reels?|shorts)(?:\b|[/_.-?])/i.test(lower)) return true;
   if (/(?:^|[/_.-])(?:608x1080|720x1280|406x720|576x1024|480x854|360x640|540x960|1080x1920)(?:[/_.-?]|$)/i.test(lower)) {
+    return true;
+  }
+  if (/(?:tiktok\.com|instagram\.com\/reels?|fb\.watch|youtube\.com\/shorts)/i.test(lower)) {
     return true;
   }
   const dimMatch = lower.match(/(?:^|[/_.-])(\d{3,4})x(\d{3,4})(?:[/_.-?]|$)/);
@@ -202,6 +205,52 @@ export function isVerticalVideoUrl(url = ""): boolean {
     const h = parseInt(dimMatch[2], 10);
     if (isVerticalDimensions(w, h)) return true;
   }
+  return false;
+}
+
+export function isShortOrClipStream(stream: {
+  title?: string | null;
+  stream_url?: string | null;
+  resolution?: string | null;
+  type?: string | null;
+}): boolean {
+  const url = String(stream.stream_url || "").trim().toLowerCase();
+  const title = String(stream.title || "").trim().toLocaleLowerCase("tr-TR");
+  const res = String(stream.resolution || "").trim().toLowerCase();
+
+  if (url && isVerticalVideoUrl(url)) return true;
+
+  if (
+    url &&
+    (url.includes("static-clips.fox.com") ||
+      url.includes("/fts_clip/") ||
+      url.includes("video.twimg.com/amplify_video/") ||
+      url.includes("tiktok.com") ||
+      url.includes("instagram.com/reel") ||
+      url.includes("fb.watch") ||
+      /(?:\/|[._-])(?:fragman|teaser|short_clip|kisa_klip|ozel-klipler)(?:\b|[/_.-?])/i.test(url) ||
+      /(?:^|\/)(?:shorts|reels?|clips?)(?:\/|$)/i.test(url))
+  ) {
+    return true;
+  }
+
+  // Explicit vertical dimensions like "720x1280" or "608x1080"
+  const resMatch = res.match(/^(\d{2,4})\s*x\s*(\d{2,4})$/);
+  if (resMatch) {
+    const w = parseInt(resMatch[1], 10);
+    const h = parseInt(resMatch[2], 10);
+    if (isVerticalDimensions(w, h)) return true;
+  }
+
+  if (
+    title &&
+    /(?:^|\s)(?:#shorts|#reels|#tiktok|fragman|teaser|tan[ıi]t[ıi]m|k[ıi]sa\s*klip|k[ıi]sa\s*video|kesit|dikey\s*video|vertical)(?:\b|$)/i.test(
+      title
+    )
+  ) {
+    return true;
+  }
+
   return false;
 }
 
